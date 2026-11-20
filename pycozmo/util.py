@@ -846,8 +846,13 @@ def get_cozmo_asset_dir() -> pathlib.Path:
 
 
 def get_wwise_codebooks_path() -> pathlib.Path:
-    """ Get the path of the WWise Vorbis codebook library. """
-    path = get_cozmo_asset_dir() / "wwise" / "packed_codebooks_aoTuV_603.bin"
+    """
+    Get the path of the WWise Vorbis codebook library.
+
+    It is kept next to the asset directory, not in it, so that preparing, verifying or removing the resources
+    leaves it alone.
+    """
+    path = get_pycozmo_dir() / "wwise" / "packed_codebooks_aoTuV_603.bin"
     return path
 
 
