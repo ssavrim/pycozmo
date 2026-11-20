@@ -205,6 +205,10 @@ Speaker
 The `OutputAudio` message transmits 744 mono samples at a time, at 22,320 samples per second (30 packets per second).
 The samples are 8-bit, with a custom encoding similar to u-law. See [audio encoding and playback](audio.md).
 
+The robot buffers frames sent ahead of playback and plays them on its own clock. Sending each frame just in time makes
+any network delay longer than one frame audible as a gap; `AnimationController` keeps a lead of frames on the robot,
+measured with `AnimationState.num_audio_frames_played`.
+
 Speaker volume can be adjusted with the `SetRobotVolume` message.
  
 `AnimationState` message which can be enabled using the `EnableAnimationState` message provide statistics on audio
@@ -409,7 +413,16 @@ To play animations, `AnimationState` message have to be enabled first using the 
 Animations are controlled with the `StartAnimation`, `EndAnimation`, and `AbortAnimation` messages.
 
 Keyframes are transferred with the `AnimHead`, `AnimLift`, `AnimBody`, `AnimBackpackLights`, `RecordHeading`,
-`TurnToRecordedHeading`, and `OutputAudio` messages.
+`TurnToRecordedHeading`, `AnimEvent`, and `OutputAudio` messages.
 See [animation execution](animations.md) for how the robot executes them.
+
+- `AnimHead` and `AnimLift` carry a 16-bit duration in milliseconds. Angle and height variability of original
+  keyframes is drawn on the host before sending.
+- `AnimBody` carries a speed and a turning radius: `0x7fff` drives straight, `0` turns in place (speed in
+  degrees per second), any other value drives an arc. The robot computes the wheel speeds. A body motion ends with
+  `AnimBody(speed=0, radius_mm=0x7fff)`.
+- `AnimEvent` marks a moment of the animation. When the robot plays it, it sends back `AnimationEvent` with its
+  timestamp and the animation ID given in `StartAnimation`. `Client` dispatches `EvtAnimationEvent` for the
+  current animation.
    
 See `examples/anim.py` for example usage.
