@@ -91,6 +91,10 @@ This is repeated at most 5 times; when no sub-activity starts, no behavior is ch
 
 ## Confidence
 
+`Brain` uses these selectors only when no behavior is running and no cliff, pickup or fall is currently reported.
+Its built-in animation behaviors exclude wheel tracks, and its heartbeat expires behaviors after 20 seconds.
+See [the Brain safety policy](reaction-triggers.md#brain-safety-policy) for the execution contract and limits.
+
 | Point | Status |
 | --- | --- |
 | Score of a behavior, repetition and running penalties, the 1 s without penalty after some stops | Specified. |

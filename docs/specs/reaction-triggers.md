@@ -28,7 +28,33 @@ The triggers are tried in the order of their identifiers: CliffDetected, CubeMov
 Frustration, Hiccup, MotorCalibration, NoPreDockPoses, ObjectPositionUpdated, PlacedOnCharger, PetInitialDetection,
 RobotFalling, RobotPickedUp, RobotPlacedOnSlope, ReturnedToTreads, RobotOnBack, RobotOnFace, RobotOnSide, RobotShaken,
 Sparked, UnexpectedMovement; the entries of one trigger in the order of the file. All of them are tried in one check; when
-several trigger, the application is told of all of them, in this order, and the last one is the one that wins.
+several trigger, the application is told of all of them, in this order. The default selection is the last one;
+`Brain` applies the safety policy below instead.
+
+## Brain safety policy
+
+`Brain` requests `EnableStopOnCliff(enable=True)` before starting its threads. On a reported cliff, pickup or fall,
+it requests a motor stop immediately, before waiting for the behavior lock or reaction queue. It deactivates the
+running behavior, cancels the animation and requests another motor stop before posting the reaction. A cliff stops
+the current behavior even when the reported wheels are stationary.
+
+Safety reactions supersede ordinary reactions. Falling takes precedence over pickup, which takes precedence over
+a cliff. Before activation, `Brain` checks the latest reported status: a queued cliff reaction cannot play after a
+pickup or after the cliff flag clears. Ordinary behaviors and freeplay cannot start while any of these flags is set.
+Ordinary reactions retain the last-entry selection rule, including the two levels of frustration.
+
+The built-in animation behaviors use an explicit allowlist of face, head, lift, backpack light, audio and event
+tracks. They exclude body motion, recorded-heading turns and future track types by default, for both reactions and
+freeplay. An empty, unknown or cooled-down animation group reports behavior completion immediately. While the
+heartbeat runs, a behavior that has not completed within 20 seconds is deactivated, its animation cancelled, and a
+motor stop requested. `Brain.stop()` also deactivates, cancels and requests a motor stop; it prevents later reaction
+callbacks from starting behaviors.
+
+These are host-side requests, verified with offline fakes and synthetic animation tracks. They do not prove that a
+robot received a stop or that its motors stopped. Firmware cliff protection, the ordering of already buffered
+animation frames, and these changes on physical hardware remain unverified. State freshness, link-loss protection,
+motion safety for custom behaviors and bounded navigation are not provided by `Brain`. Use a controlled floor setup
+for hardware validation; this policy does not establish safe autonomous operation on a table.
 
 ## Check
 

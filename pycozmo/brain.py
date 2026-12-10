@@ -34,6 +34,10 @@ __all__ = [
 OBJECT_SEEN_TIMEOUT = 5.0
 #: Seconds between two CubeMoved reactions: a cube that moves sends many packets.
 CUBE_MOVED_INTERVAL = 2.0
+#: Maximum runtime of a behavior, including a reaction that never reports completion.
+BEHAVIOR_TIMEOUT = 20.0
+#: A safety reaction can interrupt ordinary reactions; falling and pickup supersede a cliff.
+SAFETY_PRIORITY = {"CliffDetected": 1, "RobotPickedUp": 2, "RobotFalling": 3}
 
 
 class Brain:
@@ -56,6 +60,12 @@ class Brain:
         self.cli = cli
         self.freeplay = freeplay
         self._lock = RLock()
+        self.stop_flag = False
+        self.reaction_queue: Queue[str] = Queue()
+        self.behavior: behavior.Behavior | None = None
+        self.running_reaction: str | None = None
+        self.behavior_chooser: activity.BehaviorChooser | None = None
+        self._behavior_started_at: float | None = None
 
         # TODO: Load configuration. See cozmo_resources/config/features.json
 
@@ -71,7 +81,8 @@ class Brain:
         self.needs = needs.NeedsModel(needs.load_needs_config(resource_dir))
         self.context = activity.SelectionContext(
             needs=self.needs, mood=self.mood, runnable=self.is_behavior_runnable,
-            running=self.is_behavior_running, running_reaction=lambda: self.running_reaction)
+            running=self.is_behavior_running, running_reaction=lambda: self.running_reaction,
+            can_interrupt=self.can_interrupt_reaction)
         self.reaction_manager = behavior.ReactionTriggerManager(
             behavior.load_reaction_triggers(resource_dir), self.context)
         self.cli.load_anims()
@@ -97,10 +108,6 @@ class Brain:
         self.cli.add_handler(protocol_encoder.ObjectMoved, self.on_object_moved)
         # TODO: ...
 
-        # Reaction trigger queue
-        self.reaction_queue: Queue[str] = Queue()
-
-        self.stop_flag = False
         self.reaction_thread = Thread(daemon=True, name="ReactionThread", target=self.reaction_thread_run)
         self.heartbeat_thread = Thread(daemon=True, name="HeartbeatThread", target=self.heartbeat_thread_run)
 
@@ -108,12 +115,10 @@ class Brain:
         self.activity = self.activities["Freeplay"]
         # Container of the freeplay activities, that chooses the behaviors.
         self.freeplay_activity = self.activities.get("StrictPriorityFreeplay")
-        # Current behavior, the reaction trigger that runs it (if any) and the chooser that chose it (if any)
-        self.behavior: behavior.Behavior | None = None
-        self.running_reaction: str | None = None
-        self.behavior_chooser: activity.BehaviorChooser | None = None
 
     def start(self) -> None:
+        # Request firmware cliff protection before any background behavior starts.
+        self.cli.conn.send(protocol_encoder.EnableStopOnCliff(enable=True))
         # Connect to robot
         self.reaction_thread.start()
         self.heartbeat_thread.start()
@@ -121,12 +126,12 @@ class Brain:
             self.cli.enable_camera(True)
             self.marker_watcher.start()
 
-        # TODO: Enable stop on cliff.
         # TODO: Drive off if on charger.
 
     def stop(self) -> None:
         # Disconnect from robot
         self.stop_flag = True
+        self._halt_behavior()
         if self.heartbeat_thread.is_alive():
             self.heartbeat_thread.join()
         if self.reaction_thread.is_alive():
@@ -141,7 +146,8 @@ class Brain:
             self.deactivate_behavior()
 
     def on_cliff_detected(self, cli: client.Client, state: bool) -> None:
-        if state and not cli.robot_picked_up and cli.robot_moving:
+        if state and not self.stop_flag:
+            self._halt_behavior()
             self.post_reaction("CliffDetected")
 
     def on_robot_orientation_change(self, cli: client.Client, orientation: robot.RobotOrientation) -> None:
@@ -158,12 +164,40 @@ class Brain:
         pass
 
     def on_robot_picked_up_change(self, cli: client.Client, state: bool) -> None:
-        if state:
+        if state and not self.stop_flag:
+            self._halt_behavior()
             self.post_reaction("RobotPickedUp")
 
     def on_robot_falling_change(self, cli: client.Client, state: bool) -> None:
-        if state:
+        if state and not self.stop_flag:
+            self._halt_behavior()
             self.post_reaction("RobotFalling")
+
+    def _halt_behavior(self) -> None:
+        """ Request a stop before waiting for arbitration, and cancel queued animation tracks. """
+        self.cli.stop_all_motors()
+        with self._lock:
+            try:
+                self.deactivate_behavior()
+            finally:
+                try:
+                    self.cli.cancel_anim()
+                finally:
+                    self.cli.stop_all_motors()
+
+    def can_interrupt_reaction(self, trigger: str, running_trigger: str) -> bool:
+        return SAFETY_PRIORITY.get(trigger, 0) > SAFETY_PRIORITY.get(running_trigger, 0)
+
+    def _current_safety_reaction(self) -> str | None:
+        """ Revalidate queued safety events against the latest reported posture. """
+        flags = self.cli.robot_status
+        if flags & robot.RobotStatusFlag.IS_FALLING:
+            return "RobotFalling"
+        if flags & robot.RobotStatusFlag.IS_PICKED_UP:
+            return "RobotPickedUp"
+        if flags & robot.RobotStatusFlag.CLIFF_DETECTED:
+            return "CliffDetected"
+        return None
 
     def on_robot_on_charger_change(self, cli: client.Client, state: bool) -> None:
         if state:
@@ -239,6 +273,8 @@ class Brain:
 
     def post_reaction(self, reaction_trigger: str) -> None:
         """ Post a reaction trigger to the reaction trigger queue. """
+        if self.stop_flag:
+            return
         logger_reaction.debug("Posting {}".format(reaction_trigger))
         self.reaction_queue.put(reaction_trigger)
 
@@ -268,17 +304,26 @@ class Brain:
 
     def process_reaction(self, reaction_trigger: str) -> None:
         """ Tell the reaction trigger manager about a trigger and run the reaction that fires. """
-        self.reaction_manager.notify(reaction_trigger)
-        self.check_reactions()
+        with self._lock:
+            if self.stop_flag:
+                return
+            self.reaction_manager.notify(reaction_trigger)
+            self.check_reactions()
 
     def check_reactions(self) -> str | None:
-        """ Run the reaction that fires now (the last one, when several do). Returns its behavior identifier. """
+        """ Run the highest-priority safety reaction, otherwise the last ordinary reaction. """
         with self._lock:
+            if self.stop_flag:
+                return None
             fired = self.reaction_manager.check(self.context)
+            current_safety = self._current_safety_reaction()
+            fired = [entry for entry in fired
+                     if (entry.name not in SAFETY_PRIORITY and current_safety is None)
+                     or entry.name == current_safety]
             if not fired:
                 return None
             # TODO: Handle should_resume_last.
-            entry = fired[-1]
+            entry = max(reversed(fired), key=lambda entry: SAFETY_PRIORITY.get(entry.name, 0))
             logger_reaction.info("Reaction {} -> {}".format(entry.name, entry.behavior_id))
             self.activate_behavior(entry.behavior_id, reaction_trigger=entry.name)
             return entry.behavior_id
@@ -302,7 +347,8 @@ class Brain:
     def choose_behavior(self) -> str | None:
         """ Choose and run the next behavior of the freeplay, when nothing runs. Returns its identifier. """
         with self._lock:
-            if self.behavior is not None or self.freeplay_activity is None:
+            if (self.stop_flag or self._current_safety_reaction() is not None
+                    or self.behavior is not None or self.freeplay_activity is None):
                 return None
             context = dataclasses.replace(
                 self.context, runnable=lambda b: self.is_behavior_implemented(b) and self.is_behavior_runnable(b))
@@ -319,6 +365,12 @@ class Brain:
             self, behavior_id: str, reaction_trigger: str | None = None,
             chooser: activity.BehaviorChooser | None = None) -> None:
         with self._lock:
+            if self.stop_flag:
+                return
+            current_safety = self._current_safety_reaction()
+            if ((current_safety is not None and reaction_trigger != current_safety)
+                    or (reaction_trigger in SAFETY_PRIORITY and reaction_trigger != current_safety)):
+                return
             new_behavior = self.behaviors.get(behavior_id)
             if new_behavior:
                 self.deactivate_behavior()
@@ -326,9 +378,14 @@ class Brain:
                 self.behavior = new_behavior
                 self.running_reaction = reaction_trigger
                 self.behavior_chooser = chooser
+                self._behavior_started_at = self.context.clock()
                 if chooser is not None:
                     chooser.started(behavior_id)
-                self.cli.activate_behavior(self.behavior)
+                try:
+                    self.cli.activate_behavior(self.behavior)
+                except Exception:
+                    self._halt_behavior()
+                    raise
             else:
                 logger_reaction.error("Failed to find behavior {}.".format(behavior_id))
 
@@ -337,12 +394,25 @@ class Brain:
             if self.behavior:
                 behavior_id = self.behavior.get_id()
                 logger_behavior.info("Deactivating {}".format(behavior_id))
-                self.cli.deactivate_behavior(self.behavior)
-                if self.behavior_chooser is not None:
-                    self.behavior_chooser.stopped(behavior_id)
+                old_behavior = self.behavior
+                chooser = self.behavior_chooser
                 self.behavior = None
                 self.running_reaction = None
                 self.behavior_chooser = None
+                self._behavior_started_at = None
+                try:
+                    self.cli.deactivate_behavior(old_behavior)
+                finally:
+                    if chooser is not None:
+                        chooser.stopped(behavior_id)
+
+    def check_behavior_timeout(self) -> None:
+        """ Stop a behavior that has not completed within the runtime limit. """
+        with self._lock:
+            if (self._behavior_started_at is not None
+                    and self.context.clock() - self._behavior_started_at >= BEHAVIOR_TIMEOUT):
+                logger_behavior.warning("Behavior timed out.")
+                self._halt_behavior()
 
     def heartbeat_thread_run(self) -> None:
         """ Heartbeat thread loop. """
@@ -355,6 +425,7 @@ class Brain:
         timer = util.FPSTimer(robot.FRAME_RATE)
         while not self.stop_flag:
 
+            self.check_behavior_timeout()
             self.update_emotion_types()
             self.cube_lights.update()
             # TODO: Timers

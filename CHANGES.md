@@ -3,6 +3,14 @@ Revision History
 
 Unreleased
 ----------
+- Safety (audit #28, P0-1): `Brain` requests firmware cliff protection before starting, requests an immediate motor
+    stop on cliff/pickup/fall and on shutdown, cancels the running behavior, prioritizes safety reactions and checks
+    their current posture before activation. Built-in animation behaviors no longer play wheel tracks, including
+    in freeplay. Missing animation groups finish immediately; the heartbeat stops behaviors after 20 seconds.
+    Verified offline only; stop delivery and physical safety remain unverified (docs/specs/reaction-triggers.md).
+- Validation tool (audit #28, P1-8): closed stdin refuses confirmation; `--no-motion` uses an explicit allowlist of
+    reviewed wheel-free tests, skipping wheel tests, Brain tests and unreviewed additions. Head/lift tests remain
+    available under this option.
 - Sound: `AnimationController` holds a frame of sound while more than 6000 bytes wait on the robot
     (`AnimationController.BUFFER_BYTES`). Spoken sentences still lost parts when the reports of the robot arrived late,
     as its buffer discards what does not fit.
