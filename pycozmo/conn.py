@@ -7,8 +7,9 @@ Cozmo protocol low-level client and server connection.
 import select
 import socket
 import time
+from collections import deque
 from queue import Queue, Empty
-from threading import Thread, Lock
+from threading import Condition, Thread, Lock
 from collections.abc import Callable
 from typing import Any
 
@@ -46,19 +47,32 @@ class SendThread(Thread):
     COLLECT_INTERVAL = 1/30 / 3
     ACK_TIMEOUT = 3 * 1/30
 
+    # These unsent commands must not be replayed after a stop jumps the queue.
+    MOTION_PACKETS = (
+        protocol_encoder.DriveWheels, protocol_encoder.TurnInPlace, protocol_encoder.TurnInPlaceAtSpeed,
+        protocol_encoder.TurnInPlaceAtAngularSpeed, protocol_encoder.TurnToRecordedHeading,
+        protocol_encoder.MoveLift, protocol_encoder.MoveHead, protocol_encoder.SetLiftHeight,
+        protocol_encoder.SetHeadAngle, protocol_encoder.AnimBody, protocol_encoder.AnimHead,
+        protocol_encoder.AnimLift, protocol_encoder.AppendPathSegLine, protocol_encoder.AppendPathSegArc,
+        protocol_encoder.AppendPathSegPointTurn, protocol_encoder.TrimPath, protocol_encoder.ExecutePath,
+        protocol_encoder.DockWithObject, protocol_encoder.GoalPose,
+    )
+
     def __init__(self,
                  sock: socket.socket,
                  receiver_address: tuple[str, int] | None) -> None:
         super().__init__(daemon=True, name=SendThread.__name__)
         self.sock = sock
         self.lock = Lock()
+        self.ready = Condition(self.lock)
         self.receiver_address = receiver_address
         self.server = receiver_address is None
         self.window = SendWindow(16, size=62, max_seq=MAX_SEQ)
         self.stop_flag = False
-        self.queue: Queue[Packet] = Queue()
+        self.queue: deque[Packet] = deque()
+        self.pending_stop: protocol_encoder.StopAllMotors | None = None
         self.last_ack = 0
-        self.last_ack_time = 0.0
+        self.retry_after: float | None = None
         self.disconnected = False
         # Number of packets received from the application layer.
         self.outgoing_packets = 0
@@ -72,7 +86,9 @@ class SendThread(Thread):
         self.sent_bytes = 0
 
     def stop(self) -> None:
-        self.stop_flag = True
+        with self.ready:
+            self.stop_flag = True
+            self.ready.notify()
         self.join()
 
     def run(self) -> None:
@@ -85,47 +101,62 @@ class SendThread(Thread):
                 pass
 
     def _collect_messages(self) -> tuple[list[tuple[int, Packet]], int]:
-        with self.lock:
-            last_ack = self.last_ack
-            is_full = self.window.is_full()
         pkts: list[tuple[int, Packet]] = []
-        start = time.perf_counter()
-        while not is_full and not self.disconnected and time.perf_counter() - start < self.COLLECT_INTERVAL:
-            try:
-                pkt = self.queue.get(timeout=self.COLLECT_INTERVAL)
-            except Empty:
-                continue
-            self.outgoing_packets += 1
-            if not self.server and isinstance(pkt, protocol_encoder.Disconnect):
-                # The robot does not expect packets after a disconnect. Sometimes this may lead to reboots or revert
-                #   to factory firmware.  Ensure this does not happen.
-                self.disconnected = True
-            if not self.server and isinstance(pkt, protocol_encoder.Ping):
-                self._send_ping(pkt)
-            else:
-                with self.lock:
-                    seq = self.window.put(pkt)
-                    last_ack = self.last_ack
-                    is_full = self.window.is_full()
-                pkts.append((seq, pkt))
-        return pkts, last_ack
+        deadline = time.perf_counter() + self.COLLECT_INTERVAL
+        with self.ready:
+            while not self.stop_flag and not self.disconnected:
+                if self.pending_stop is not None and not self.window.is_full():
+                    stop = self.pending_stop
+                    pkts.append((self._sequence(stop), stop))
+                    self.pending_stop = None
+                    break  # Send this batch now rather than waiting for ordinary traffic.
+
+                in_flight = (self.window.next_seq - self.window.expected_seq) % self.window.max_seq
+                ordinary_limit = self.window.size - (0 if self.server else 1)
+                if self.queue and in_flight < ordinary_limit:
+                    pkt = self.queue.popleft()
+                    if not self.server and isinstance(pkt, protocol_encoder.Ping):
+                        self.outgoing_packets += 1
+                        self._send_ping(pkt)
+                    else:
+                        pkts.append((self._sequence(pkt), pkt))
+                        if not self.server and isinstance(pkt, protocol_encoder.Disconnect):
+                            # Do not send further commands after disconnect.
+                            self.disconnected = True
+                    if time.perf_counter() >= deadline:
+                        break
+                elif pkts:
+                    break
+                else:
+                    remaining = deadline - time.perf_counter()
+                    if remaining <= 0:
+                        break
+                    self.ready.wait(remaining)
+            if self.disconnected and not pkts and not self.stop_flag:
+                self.ready.wait(max(0.0, deadline - time.perf_counter()))
+            return pkts, self.last_ack
+
+    def _sequence(self, pkt: Packet) -> int:
+        # Called with the send lock held. Start the timeout even before the first ACK.
+        seq = self.window.put(pkt)
+        if self.retry_after is None:
+            self.retry_after = time.perf_counter() + self.ACK_TIMEOUT
+        self.outgoing_packets += 1
+        return seq
 
     def _resend_messages(self) -> list[tuple[int, Packet]]:
         with self.lock:
-            pkts = self.window.get()
-            last_ack_time = self.last_ack_time
-        if pkts and last_ack_time and time.perf_counter() - last_ack_time > self.ACK_TIMEOUT:
-            with self.lock:
-                self.last_ack_time = time.perf_counter()
-        else:
-            pkts = []
-        return pkts
+            now = time.perf_counter()
+            if self.retry_after is None or now < self.retry_after:
+                return []
+            self.retry_after = now + self.ACK_TIMEOUT
+            return self.window.get()
 
     def _send_packets(self, pkts: list[tuple[int, Packet]], last_ack: int) -> None:
         to_frame: list[Packet] = []
         frame_len = 0
         first_seq = 0
-        seq = 0
+        last_seq = 0
         for seq, pkt in pkts:
 
             # First packet in a frame?
@@ -139,16 +170,17 @@ class SendThread(Thread):
                 frame_len += pktlen
                 to_frame.append(pkt)
             else:
-                # Send current frame.
-                self._send_frame(to_frame, first_seq, seq, last_ack)
+                # Send current frame. It ends with the previous packet, not with this one.
+                self._send_frame(to_frame, first_seq, last_seq, last_ack)
                 # Start new frame.
                 to_frame = [pkt]
                 frame_len = pktlen
                 first_seq = seq
+            last_seq = seq
 
         if len(to_frame):
             # Send current frame.
-            self._send_frame(to_frame, first_seq, seq, last_ack)
+            self._send_frame(to_frame, first_seq, last_seq, last_ack)
 
     def _send_ping(self, pkt: Packet) -> None:
         self.sent_packets += 1
@@ -181,22 +213,37 @@ class SendThread(Thread):
             self.discarded_frames += 1
 
     def send(self, data: Packet) -> None:
-        self.queue.put(data)
+        with self.ready:
+            if isinstance(data, protocol_encoder.StopAllMotors) and not self.server:
+                self.queue = deque(pkt for pkt in self.queue if not isinstance(pkt, self.MOTION_PACKETS))
+                self.pending_stop = data
+            else:
+                self.queue.append(data)
+            self.ready.notify()
 
     def ack(self, seq: int, last_ack: int) -> None:
-        now = time.perf_counter()
-        with self.lock:
+        with self.ready:
+            previous = self.window.expected_seq
             self.window.acknowledge(seq)
             self.last_ack = last_ack
-            self.last_ack_time = now
+            if self.window.expected_seq != previous:
+                self.retry_after = (
+                    None if self.window.expected_seq == self.window.next_seq
+                    else time.perf_counter() + self.ACK_TIMEOUT
+                )
+                self.ready.notify()
 
     def reset(self) -> None:
-        with self.lock:
+        with self.ready:
             self.window.reset()
+            self.queue.clear()
+            self.pending_stop = None
+            self.disconnected = False
             self.last_ack = 0
-            self.last_ack_time = 0.0
-        if self.server:
-            self.receiver_address = None
+            self.retry_after = None
+            if self.server:
+                self.receiver_address = None
+            self.ready.notify()
         self.outgoing_packets = 0
         self.sent_packets = 0
         self.sent_frames = 0
