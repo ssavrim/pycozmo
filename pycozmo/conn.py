@@ -156,7 +156,7 @@ class SendThread(Thread):
         to_frame: list[Packet] = []
         frame_len = 0
         first_seq = 0
-        seq = 0
+        last_seq = 0
         for seq, pkt in pkts:
 
             # First packet in a frame?
@@ -170,16 +170,17 @@ class SendThread(Thread):
                 frame_len += pktlen
                 to_frame.append(pkt)
             else:
-                # Send current frame.
-                self._send_frame(to_frame, first_seq, seq, last_ack)
+                # Send current frame. It ends with the previous packet, not with this one.
+                self._send_frame(to_frame, first_seq, last_seq, last_ack)
                 # Start new frame.
                 to_frame = [pkt]
                 frame_len = pktlen
                 first_seq = seq
+            last_seq = seq
 
         if len(to_frame):
             # Send current frame.
-            self._send_frame(to_frame, first_seq, seq, last_ack)
+            self._send_frame(to_frame, first_seq, last_seq, last_ack)
 
     def _send_ping(self, pkt: Packet) -> None:
         self.sent_packets += 1

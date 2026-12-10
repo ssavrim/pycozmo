@@ -106,3 +106,17 @@ def test_reset_drops_unsent_commands_and_pending_stop(link):
     assert len(delivered) == 1
     assert isinstance(delivered[0], packets.SetRobotVolume)
     assert delivered[0].level == 9
+
+
+def test_split_frames_carry_the_sequence_numbers_of_their_own_packets(link):
+    client, sender, delivered, transfer = link
+    # Three large packets do not fit in one frame, so the batch is split.
+    for _ in range(3):
+        client.conn.send(packets.OutputAudio(samples=bytes(744)))
+    client.conn.send(packets.SetRobotVolume(7))
+
+    while sender.queue:
+        # Frame.from_bytes() rejects a frame whose last sequence number does not match its packets.
+        transfer(sender._collect_messages())
+
+    assert [type(pkt) for pkt in delivered] == [packets.OutputAudio] * 3 + [packets.SetRobotVolume]
