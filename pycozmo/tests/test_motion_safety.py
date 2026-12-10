@@ -492,3 +492,28 @@ def test_wheel_animation_stops_when_its_caller_exits(client: Client) -> None:
     report(client)
     assert not client.anim_controller._run_frame()
     assert [type(pkt) for pkt in sent(client)[-2:]] == [pe.EndAnimation, pe.StopAllMotors]
+
+
+def test_supervised_wheel_animation_ignores_the_state_and_its_caller(client: Client) -> None:
+    report(client, status=robot.RobotStatusFlag.IS_PICKED_UP | robot.RobotStatusFlag.CLIFF_DETECTED)
+    clip = anim.PreprocessedClip({0: [pe.AnimBody(speed=20)]})
+    with pytest.raises(exception.InvalidOperation):
+        client.play_anim_ppclip(clip)
+    caller = Thread(target=client.play_anim_ppclip, args=(clip,), kwargs={"supervised": True})
+    caller.start()
+    caller.join(timeout=2)
+    controller = client.anim_controller
+    for _ in range(2):
+        assert controller._run_frame()
+    assert any(isinstance(pkt, pe.AnimBody) and pkt.speed == 20 for pkt in sent(client))
+    client.cancel_anim()
+    assert [type(pkt) for pkt in sent(client)[-2:]] == [pe.EndAnimation, pe.StopAllMotors]
+
+
+def test_supervised_wheel_animation_still_times_out(client: Client) -> None:
+    with patch("pycozmo.client.time.monotonic", return_value=10.0) as clock:
+        client.play_anim_ppclip(anim.PreprocessedClip({0: [pe.AnimBody(speed=20)]}), supervised=True)
+        assert client.anim_controller._run_frame()
+        clock.return_value = 100.0
+        assert not client.anim_controller._run_frame()
+    assert [type(pkt) for pkt in sent(client)[-2:]] == [pe.EndAnimation, pe.StopAllMotors]
