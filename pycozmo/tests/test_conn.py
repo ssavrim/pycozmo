@@ -1,4 +1,5 @@
 
+import time
 import unittest
 from threading import Event
 
@@ -90,7 +91,16 @@ class TestConnection(unittest.TestCase):
         self.connect()
         self.c.disconnect()
         self.c_conn_e.clear()
-        # A server-side reconnect replays a Connect; the closed client session must not deliver it.
-        self.s.send(pycozmo.protocol_encoder.Connect())
-        self.assertFalse(self.c_conn_e.wait(0.5))
+        discarded = self.c.recv_thread.discarded_frames
+        # Send a robot frame with a Connect straight from the bound server socket, so that it reaches the client
+        # whatever state the server is in. The closed client session must not deliver it.
+        client_port = self.c.sock.getsockname()[1]
+        frame = pycozmo.frame.Frame(
+            pycozmo.protocol_declaration.FrameType.ROBOT, 0, 0, 0, [pycozmo.protocol_encoder.Connect()])
+        self.s.sock.sendto(frame.to_bytes(), ("127.0.0.1", client_port))
+        deadline = time.monotonic() + TIMEOUT
+        while self.c.recv_thread.discarded_frames == discarded and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertGreater(self.c.recv_thread.discarded_frames, discarded)
+        self.assertFalse(self.c_conn_e.wait(0.2))
         self.assertEqual(self.c.state, pycozmo.conn.Connection.IDLE)

@@ -1,16 +1,17 @@
 """Offline checks of the send-loop error handling and of which received frames the transport accepts."""
 
 import logging
+import struct
 import time
 from unittest.mock import Mock
 
 import pytest
 
-from pycozmo import conn
+from pycozmo import conn, event
 from pycozmo import protocol_encoder as packets
 from pycozmo.frame import Frame
 from pycozmo.protocol_base import Packet
-from pycozmo.protocol_declaration import FrameType, OOB_SEQ
+from pycozmo.protocol_declaration import FRAME_ID, FrameType, OOB_SEQ, PacketType
 
 
 class Unserializable(packets.SetRobotVolume):
@@ -219,3 +220,233 @@ def test_plausible_ack_after_the_sequence_space_wraps():
     sender.sequenced_packets = sender.window.max_seq
     assert sender.is_plausible_ack(500)
     assert not sender.is_plausible_ack(sender.window.max_seq)
+
+
+def test_ack_cannot_retire_a_stop_before_it_is_sent(client):
+    connection, delivered = client
+    sender = connection.send_thread
+    connection.connect()
+    connection.send(packets.SetRobotVolume(1))
+    sender._send_packets(*sender._collect_messages())
+    connection.send(packets.StopAllMotors())
+    batch = sender._collect_messages()
+    assert sender.window.next_seq == 2
+
+    # The stop has a sequence number but has not been handed to the socket: an ACK for it is forged.
+    connection.recv_thread.handle_frame(robot_frame([robot_state()], ack=1))
+    assert delivered == []
+    assert [seq for seq, _ in sender.window.get()] == [0, 1]
+    # An ACK of what was sent is applied, and the stop stays in the window.
+    connection.recv_thread.handle_frame(robot_frame([robot_state()], ack=0))
+    assert [seq for seq, _ in sender.window.get()] == [1]
+
+    sender._send_packets(*batch)
+    connection.recv_thread.handle_frame(robot_frame([robot_state()], ack=1))
+    assert sender.window.get() == []
+    assert len(delivered) == 2
+
+
+def test_ack_cannot_retire_a_stop_whose_transmission_failed(client):
+    connection, _ = client
+    sender = connection.send_thread
+    connection.connect()
+    connection.sock.sendto.side_effect = OSError("no buffer space")
+    connection.send(packets.StopAllMotors())
+    sender._send_packets(*sender._collect_messages())
+    assert sender.discarded_frames == 1
+
+    # Acknowledging 0 before it was sent is the initial robot ACK: the frame is accepted, the stop is kept.
+    assert sender.accept_ack(0)
+    assert len(sender.window.get()) == 1
+    assert not sender.accept_ack(1)
+    # Also through the backward-compatible API.
+    sender.ack(0, 0)
+    assert len(sender.window.get()) == 1
+
+    # The resend reaches the socket; only then can the ACK retire the stop.
+    connection.sock.sendto.side_effect = None
+    sender._send_packets(sender.window.get(), sender.last_ack)
+    assert sender.accept_ack(0)
+    assert sender.window.get() == []
+
+
+def test_initial_ack_zero_does_not_retire_the_first_queued_command(client):
+    connection, delivered = client
+    sender = connection.send_thread
+    connection.connect()
+    connection.send(packets.StopAllMotors())
+    batch = sender._collect_messages()
+    assert batch[0][0][0] == 0
+
+    # The robot's Connect acknowledges 0 before it has received anything: accepted, but nothing is retired.
+    connection.recv_thread.handle_frame(robot_frame([packets.Connect()], ack=0))
+    assert [type(pkt) for pkt in delivered] == [packets.Connect]
+    assert len(sender.window.get()) == 1
+
+    sender._send_packets(*batch)
+    connection.recv_thread.handle_frame(robot_frame([robot_state()], ack=0))
+    assert sender.window.get() == []
+
+
+def test_frame_built_before_a_reset_is_not_acknowledgeable(client):
+    connection, _ = client
+    sender = connection.send_thread
+    connection.connect()
+    connection.send(packets.SetRobotVolume(1))
+    batch = sender._collect_messages()
+    connection.connect()
+    sender._send_packets(*batch)
+    assert sender.transmitted_seq == 0
+
+
+def test_client_ignores_standalone_ping_frames(client):
+    connection, delivered = client
+    connection.connect()
+    ping = packets.Ping(1.0, 1, 0)
+    raw = Frame(FrameType.PING, OOB_SEQ, OOB_SEQ, 0, [ping]).to_bytes()
+    connection.recv_thread.handle_frame(Frame.from_bytes(raw))
+    assert delivered == []
+    assert connection.recv_thread.discarded_frames == 1
+
+    # The robot answers pings with a Ping packet inside a ROBOT frame.
+    connection.recv_thread.handle_frame(robot_frame([ping], ack=0))
+    assert [type(pkt) for pkt in delivered] == [packets.Ping]
+
+
+def test_server_accepts_standalone_ping_frames():
+    delivered: list[Packet] = []
+    receiver = conn.ReceiveThread(Mock(), conn.SendThread(Mock(), None), None, delivered.append)
+    ping = packets.Ping(1.0, 1, 0)
+    receiver.handle_frame(Frame.from_bytes(Frame(FrameType.PING, OOB_SEQ, OOB_SEQ, 0, [ping]).to_bytes()))
+    assert [type(pkt) for pkt in delivered] == [packets.Ping]
+
+
+class _Stop:
+    """ Event that ends a manual run of the connection loop. """
+
+
+def run_queued_events(connection):
+    """ Process the event queue of a connection in the calling thread, until it is empty. """
+    connection.add_handler(_Stop, lambda *args: setattr(connection, "stop_flag", True))
+    connection.post_event(_Stop)
+    connection.run()
+    connection.stop_flag = False
+
+
+@pytest.fixture
+def dispatching_client():
+    """ A client whose received packets go through the event queue, as in a started connection. """
+    connection = conn.Connection()
+    connection.sock.close()
+    wire = Mock()
+    connection.sock = wire
+    connection.send_thread.sock = wire
+    connection.add_handler(event.EvtPacketReceived, connection._on_packet_received)
+    connection.add_handler(packets.Connect, connection._on_connect)
+    connection.add_handler(packets.Disconnect, connection._on_disconnect)
+    dispatched: list[Packet] = []
+    connection.add_handler(packets.Connect, lambda cli, pkt: dispatched.append(pkt))
+    connection.add_handler(packets.RobotState, lambda cli, pkt: dispatched.append(pkt))
+    yield connection, dispatched
+
+
+def test_packets_queued_before_disconnect_are_not_dispatched(dispatching_client):
+    connection, dispatched = dispatching_client
+    connection.connect()
+    connection.recv_thread.handle_frame(robot_frame([packets.Connect()], ack=0))
+    run_queued_events(connection)
+    assert connection.state == connection.CONNECTED
+
+    # Accepted while connected, but still queued when the application disconnects.
+    connection.recv_thread.handle_frame(robot_frame([robot_state(), packets.Connect()], first_seq=1))
+    assert connection.queue.qsize() == 2
+    connection.disconnect()
+    run_queued_events(connection)
+    assert [type(pkt) for pkt in dispatched] == [packets.Connect]
+    assert connection.state == connection.IDLE
+
+
+def test_packets_of_a_previous_session_are_not_dispatched_in_a_new_one(dispatching_client):
+    connection, dispatched = dispatching_client
+    connection.connect()
+    connection.recv_thread.handle_frame(robot_frame([packets.Connect()], ack=0))
+    connection.connect()
+    run_queued_events(connection)
+    assert dispatched == []
+    assert connection.state == connection.CONNECTING
+
+
+def volume_command(level, valid=True):
+    volume = packets.SetRobotVolume(level)
+    assert volume.id is not None
+    body = bytes([volume.id])
+    payload = volume.to_bytes()
+    body += payload if valid else payload[:1]
+    return struct.pack("<BH", PacketType.COMMAND.value, len(body)) + body
+
+
+def raw_robot_frame(first_seq, seq, ack, *pkts):
+    return FRAME_ID + struct.pack(
+        "<BHHH", FrameType.ROBOT.value, first_seq + 1, seq + 1, (ack + 1) % 0x10000) + b"".join(pkts)
+
+
+def test_malformed_reliable_packet_is_not_acknowledged_and_its_resend_is_delivered(client):
+    connection, delivered = client
+    sender = connection.send_thread
+    receiver = connection.recv_thread
+    connection.connect()
+    receiver.handle_frame(robot_frame([packets.Connect()], ack=0))
+    assert sender.last_ack == 0
+    connection.send(packets.SetRobotVolume(1))
+    sender._send_packets(*sender._collect_messages())
+
+    # Sequence number 1 is malformed. The frame's own ACK still applies.
+    receiver.handle_frame(Frame.from_bytes(raw_robot_frame(1, 2, 0, volume_command(1, valid=False), volume_command(2))))
+    assert [type(pkt) for pkt in delivered] == [packets.Connect]
+    assert sender.window.get() == []
+    assert sender.last_ack == 0
+
+    # A later frame does not acknowledge across the gap either.
+    receiver.handle_frame(Frame.from_bytes(raw_robot_frame(3, 3, 0, volume_command(3))))
+    assert sender.last_ack == 0
+
+    # The peer resends sequence number 1; it fills the gap and everything is delivered in order.
+    receiver.handle_frame(Frame.from_bytes(raw_robot_frame(1, 1, 0, volume_command(1))))
+    assert [getattr(pkt, "level", None) for pkt in delivered] == [None, 1, 2, 3]
+    assert sender.last_ack == 3
+
+
+def test_ack_of_a_frame_without_sequenced_packets_is_kept(client):
+    connection, _ = client
+    connection.connect()
+    connection.recv_thread.handle_frame(robot_frame([robot_state()]))
+    assert connection.send_thread.last_ack == OOB_SEQ
+
+
+def test_rejected_packet_does_not_get_queued(client, caplog):
+    connection, _ = client
+    sender = connection.send_thread
+    with caplog.at_level(logging.ERROR, logger="pycozmo.general"):
+        connection.send(Unserializable(1))
+    assert not sender.queue
+    assert sender.dropped_packets == 1
+    assert "Unserializable" in caplog.text
+
+
+def test_unserializable_backlog_does_not_hold_the_lock_past_the_deadline(client, monkeypatch):
+    connection, _ = client
+    sender = connection.send_thread
+    # Packets that became unserializable after they were queued.
+    sender.queue.extend(Unserializable(1) for _ in range(100))
+    clock = [0.0]
+
+    def tick():
+        clock[0] += sender.COLLECT_INTERVAL / 4
+        return clock[0]
+
+    monkeypatch.setattr(conn.time, "perf_counter", tick)
+    monkeypatch.setattr(conn.logger, "exception", lambda *args, **kwargs: None)
+    pkts, _ = sender._collect_messages()
+    assert pkts == []
+    # The collection returned (releasing the lock) long before the backlog was drained.
+    assert len(sender.queue) > 90

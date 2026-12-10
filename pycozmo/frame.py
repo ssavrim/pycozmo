@@ -118,16 +118,9 @@ class Frame(object):
         return res
 
     @staticmethod
-    def _undecodable_packet(pkt_type: PacketType, raw: bytes) -> Packet:
-        """
-        Build a placeholder for an in-sequence packet that could not be decoded.
-
-        The placeholder keeps the receive window moving: without it, the sequence number of the packet would never
-        be filled and every later packet would stay undelivered.
-        """
-        if pkt_type == PacketType.COMMAND and raw:
-            return UnknownCommand(raw[0], raw[1:])
-        return UnknownPacket(pkt_type, raw)
+    def _is_oob_type(pkt_type: PacketType) -> bool:
+        """ Check whether a packet type is out-of-band, i.e. has no sequence number. """
+        return UnknownPacket(pkt_type, b"").is_oob()
 
     @staticmethod
     def _check_last_seq(frame_type: FrameType, seq: int, pkt_seq: int, last_type: PacketType | None) -> None:
@@ -172,10 +165,13 @@ class Frame(object):
                     pkt = cls._decode_packet(pkt_type, pkt_len, BinaryReader(raw))
                 except (ValueError, IndexError, struct.error) as e:
                     logger_protocol.debug("Failed to decode packet. Ignoring. {}".format(e))
-                    pkt = cls._undecodable_packet(pkt_type, raw)
-                    if pkt.is_oob():
-                        reader.seek_set(expected_offset)
-                        continue
+                    reader.seek_set(expected_offset)
+                    if not cls._is_oob_type(pkt_type):
+                        # Keep the sequence numbers of the following packets, but leave this one missing. The
+                        # receiver does not acknowledge across the gap, so the peer resends it.
+                        pkt_seq = (pkt_seq + 1) % MAX_SEQ
+                        last_type = pkt_type
+                    continue
                 reader.seek_set(expected_offset)
                 pkt.seq = pkt_seq
                 pkt.ack = ack
@@ -192,17 +188,20 @@ class Frame(object):
             pkt_type = PacketType.COMMAND
             pkt_len = len(reader) - reader.tell()
             raw = bytes(reader.buffer[reader.tell():])
+            reader.seek_set(len(reader))
             try:
                 pkt = cls._decode_packet(pkt_type, pkt_len, BinaryReader(raw))
             except (ValueError, IndexError, struct.error) as e:
+                # As above, the sequence number stays missing so that the peer resends the packet.
                 logger_protocol.debug("Failed to decode packet. Ignoring. {}".format(e))
-                pkt = cls._undecodable_packet(pkt_type, raw)
-            reader.seek_set(len(reader))
-            pkt.seq = pkt_seq
-            pkt.ack = ack
-            if not pkt.is_oob():
-                pkt_seq = (pkt_seq + 1) % MAX_SEQ
-            pkts.append(pkt)
+                if not cls._is_oob_type(pkt_type):
+                    pkt_seq = (pkt_seq + 1) % MAX_SEQ
+            else:
+                pkt.seq = pkt_seq
+                pkt.ack = ack
+                if not pkt.is_oob():
+                    pkt_seq = (pkt_seq + 1) % MAX_SEQ
+                pkts.append(pkt)
             cls._check_last_seq(frame_type, seq, pkt_seq, None)
         elif frame_type == FrameType.RESET or frame_type == FrameType.FIN:
             # No packets

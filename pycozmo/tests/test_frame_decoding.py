@@ -7,7 +7,7 @@ import pytest
 
 from pycozmo import protocol_encoder as packets
 from pycozmo.frame import Frame
-from pycozmo.protocol_base import Packet, UnknownCommand, UnknownEvent
+from pycozmo.protocol_base import Packet, UnknownEvent
 from pycozmo.protocol_declaration import FRAME_ID, MAX_SEQ, OOB_SEQ, FrameType, PacketType
 
 
@@ -80,15 +80,24 @@ def test_unknown_event_keeps_its_bytes():
     assert (frame.pkts[1].id, frame.pkts[1].data) == (0xdf, b"")
 
 
-def test_undecodable_in_sequence_packet_keeps_the_sequence_numbers():
+def test_undecodable_in_sequence_packet_leaves_its_sequence_number_missing():
     volume: Any = packets.SetRobotVolume(level=3)
     short = packet(PacketType.COMMAND, bytes([volume.id]) + volume.to_bytes()[:1])
     good = packet(PacketType.COMMAND, bytes([volume.id]) + volume.to_bytes())
-    raw = header(FrameType.ENGINE, first_seq=10, seq=11) + short + good
+    raw = header(FrameType.ENGINE, first_seq=10, seq=12) + short + good + short
     frame = decode(raw)
-    assert [type(pkt) for pkt in frame.pkts] == [UnknownCommand, packets.SetRobotVolume]
-    assert [pkt.seq for pkt in frame.pkts] == [10, 11]
-    assert frame.pkts[0].id == volume.id
+    # No placeholder fills sequence number 10 or 12: the receiver must wait for a valid retransmission.
+    assert [type(pkt) for pkt in frame.pkts] == [packets.SetRobotVolume]
+    assert frame.pkts[0].seq == 11
+    assert frame.ack == 7
+
+
+def test_undecodable_single_engine_command_is_left_missing():
+    volume: Any = packets.SetRobotVolume(level=3)
+    raw = header(FrameType.ENGINE_ACT, first_seq=4, seq=4) + bytes([volume.id]) + volume.to_bytes()[:1]
+    frame = decode(raw)
+    assert frame.pkts == []
+    assert (frame.seq, frame.ack) == (4, 7)
 
 
 def test_sequence_numbers_wrap():
