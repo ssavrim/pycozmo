@@ -17,6 +17,7 @@ from .logger import logger, logger_protocol
 from .frame import Frame
 from .protocol_ast import PacketType
 from .protocol_base import Packet
+from .protocol_utils import BinaryWriter
 from .protocol_declaration import MAX_FRAME_PAYLOAD_SIZE, MAX_SEQ, OOB_SEQ
 from .window import ReceiveWindow, SendWindow
 from . import protocol_encoder
@@ -46,6 +47,10 @@ class SendThread(Thread):
 
     COLLECT_INTERVAL = 1/30 / 3
     ACK_TIMEOUT = 3 * 1/30
+    # Pause after an unexpected error so that a persistent failure does not spin the CPU.
+    ERROR_BACKOFF = 0.1
+    # A persistent failure is logged with its traceback on the first occurrence and then every this many times.
+    ERROR_LOG_EVERY = 100
 
     # These unsent commands must not be replayed after a stop jumps the queue.
     MOTION_PACKETS = (
@@ -74,6 +79,12 @@ class SendThread(Thread):
         self.last_ack = 0
         self.retry_after: float | None = None
         self.disconnected = False
+        # Number of sequence numbers allocated since the last reset, saturated at the sequence space size.
+        self.sequenced_packets = 0
+        # Number of unexpected errors in the send loop.
+        self.errors = 0
+        # Number of packets dropped because they could not be serialized.
+        self.dropped_packets = 0
         # Number of packets received from the application layer.
         self.outgoing_packets = 0
         # Number of packets sent (includes resends).
@@ -98,7 +109,28 @@ class SendThread(Thread):
                 new_pkts, last_ack = self._collect_messages()
                 self._send_packets(resend_pkts + new_pkts, last_ack)
             except Exception:
-                pass
+                self._on_error()
+
+    def _on_error(self) -> None:
+        self.errors += 1
+        if self.errors == 1 or self.errors % self.ERROR_LOG_EVERY == 0:
+            logger.exception("Send thread failure ({} so far).".format(self.errors))
+        else:
+            logger.error("Send thread failure ({} so far).".format(self.errors))
+        with self.ready:
+            if not self.stop_flag:
+                self.ready.wait(self.ERROR_BACKOFF)
+
+    def _is_serializable(self, pkt: Packet) -> bool:
+        # Called with the send lock held. A packet that cannot be serialized must never get a sequence number:
+        # it would be resent forever and block every later packet, including a stop.
+        try:
+            Frame._encode_packet(pkt, BinaryWriter())
+        except Exception:
+            self.dropped_packets += 1
+            logger.exception("Dropping a {} packet that cannot be serialized.".format(type(pkt).__name__))
+            return False
+        return True
 
     def _collect_messages(self) -> tuple[list[tuple[int, Packet]], int]:
         pkts: list[tuple[int, Packet]] = []
@@ -115,6 +147,8 @@ class SendThread(Thread):
                 ordinary_limit = self.window.size - (0 if self.server else 1)
                 if self.queue and in_flight < ordinary_limit:
                     pkt = self.queue.popleft()
+                    if not self._is_serializable(pkt):
+                        continue
                     if not self.server and isinstance(pkt, protocol_encoder.Ping):
                         self.outgoing_packets += 1
                         self._send_ping(pkt)
@@ -139,6 +173,7 @@ class SendThread(Thread):
     def _sequence(self, pkt: Packet) -> int:
         # Called with the send lock held. Start the timeout even before the first ACK.
         seq = self.window.put(pkt)
+        self.sequenced_packets = min(self.sequenced_packets + 1, self.window.max_seq)
         if self.retry_after is None:
             self.retry_after = time.perf_counter() + self.ACK_TIMEOUT
         self.outgoing_packets += 1
@@ -189,17 +224,16 @@ class SendThread(Thread):
 
     def _send_frame(self, pkts: list[Packet], first_seq: int, seq: int, ack: int) -> None:
         self.sent_packets += len(pkts)
-        raw_frame = self._build_frame(pkts, first_seq, seq, ack)
+        # A server emulates the robot, so it sends robot frames.
+        frame_type = protocol_declaration.FrameType.ROBOT if self.server else protocol_declaration.FrameType.ENGINE
+        raw_frame = self._build_frame(pkts, first_seq, seq, ack, frame_type)
         self._send_raw_frame(raw_frame)
 
     @staticmethod
-    def _build_frame(pkts: list[Packet], first_seq: int, seq: int, ack: int) -> bytes:
-        try:
-            frame = Frame(protocol_declaration.FrameType.ENGINE, first_seq, seq, ack, pkts)
-            return frame.to_bytes()
-        except Exception as e:
-            logger.error("Failed to serialize frame. {}".format(e))
-            raise
+    def _build_frame(pkts: list[Packet], first_seq: int, seq: int, ack: int,
+                     frame_type: protocol_declaration.FrameType = protocol_declaration.FrameType.ENGINE) -> bytes:
+        # Errors propagate to run(), which logs them.
+        return Frame(frame_type, first_seq, seq, ack, pkts).to_bytes()
 
     def _send_raw_frame(self, raw_frame: bytes) -> None:
         if self.receiver_address is None:
@@ -221,6 +255,24 @@ class SendThread(Thread):
                 self.queue.append(data)
             self.ready.notify()
 
+    def is_plausible_ack(self, seq: int) -> bool:
+        """
+        Check whether a peer acknowledgement can refer to a packet sent in this session.
+
+        Accepts OOB_SEQ (nothing acknowledged) and 0, the value the robot acknowledges before it has received
+        anything (see docs/protocol.md). Rejects sequence numbers that have never been allocated since the last
+        reset. Once the sequence space has wrapped, every valid sequence number is accepted.
+        """
+        if seq == OOB_SEQ or seq == 0:
+            return True
+        if not 0 <= seq < self.window.max_seq:
+            return False
+        with self.lock:
+            if self.sequenced_packets >= self.window.max_seq:
+                return True
+            # Without a wrap, the allocated sequence numbers are exactly 0 .. next_seq - 1.
+            return seq < self.window.next_seq
+
     def ack(self, seq: int, last_ack: int) -> None:
         with self.ready:
             previous = self.window.expected_seq
@@ -239,6 +291,7 @@ class SendThread(Thread):
             self.queue.clear()
             self.pending_stop = None
             self.disconnected = False
+            self.sequenced_packets = 0
             self.last_ack = 0
             self.retry_after = None
             if self.server:
@@ -249,10 +302,20 @@ class SendThread(Thread):
         self.sent_frames = 0
         self.discarded_frames = 0
         self.sent_bytes = 0
+        self.dropped_packets = 0
 
 
 class ReceiveThread(Thread):
-    """ Cozmo protocol connection receive thread. """
+    """
+    Cozmo protocol connection receive thread.
+
+    The protocol has no authentication. On the client side, frames are only accepted from the robot address, while a
+    session is open (between Connection.connect() and Connection.disconnect()), in the robot direction, and when
+    their acknowledgement refers to a packet that was actually sent.
+    """
+
+    # Frame types that only the engine sends.
+    ENGINE_FRAME_TYPES = (protocol_declaration.FrameType.ENGINE, protocol_declaration.FrameType.ENGINE_ACT)
 
     def __init__(self,
                  sock: socket.socket,
@@ -269,6 +332,9 @@ class ReceiveThread(Thread):
         self.stop_flag = False
         self.delivery_handler = delivery_handler
         self.send_thread = send_thread
+        # Whether frames are accepted. Clients open the session in Connection.connect(). Servers accept frames from
+        # the address of the last reset.
+        self.session_open = self.server
         # Received bytes.
         self.received_bytes = 0
         # Number of discarded frames (e.g. unexpected source, decode failures, etc.).
@@ -351,7 +417,25 @@ class ReceiveThread(Thread):
         pkt = protocol_encoder.Disconnect()
         self.deliver(pkt)
 
+    def accepts_frame(self, frame: Frame) -> bool:
+        """ Check whether a frame from the expected address may be processed at all. """
+        if not self.server:
+            if not self.session_open:
+                logger_protocol.debug("Ignoring a {} frame outside of a session.".format(frame.type))
+                return False
+            if frame.type in self.ENGINE_FRAME_TYPES:
+                logger_protocol.debug("Ignoring a {} frame, which only the engine sends.".format(frame.type))
+                return False
+        if not self.send_thread.is_plausible_ack(frame.ack):
+            logger_protocol.debug("Ignoring a {} frame that acknowledges unsent sequence number {}.".format(
+                frame.type, frame.ack))
+            return False
+        return True
+
     def handle_frame(self, frame: Frame) -> None:
+        if not self.accepts_frame(frame):
+            self.discarded_frames += 1
+            return
         self.received_frames += 1
         self.send_thread.ack(frame.ack, frame.seq)
         for pkt in frame.pkts:
@@ -487,6 +571,7 @@ class Connection(Thread, event.Dispatcher):
         self.state = self.CONNECTING
 
         self.send_thread.reset()
+        self.recv_thread.session_open = True
 
         frame = Frame(protocol_declaration.FrameType.RESET, 0, 0, OOB_SEQ, [])
         raw_frame = frame.to_bytes()
@@ -513,6 +598,7 @@ class Connection(Thread, event.Dispatcher):
         pkt = protocol_encoder.Disconnect()
         self.send(pkt)
         self.state = self.IDLE
+        self.recv_thread.session_open = False
 
     def _send_ping(self) -> None:
         pkt = protocol_encoder.Ping(time.perf_counter(), self.ping_counter, 0)
@@ -533,6 +619,8 @@ class Connection(Thread, event.Dispatcher):
     def _on_disconnect(self, cli: Any, pkt: protocol_encoder.Disconnect) -> None:
         del cli, pkt
         self.state = self.IDLE
+        if not self.server:
+            self.recv_thread.session_open = False
         logger_protocol.debug("Disconnected.")
 
     def _on_ping(self, cli: Any, pkt: protocol_encoder.Ping) -> None:

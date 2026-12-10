@@ -5,6 +5,10 @@ from threading import Event
 import pycozmo
 
 
+# Upper bound for any single wait in these loopback tests, in seconds.
+TIMEOUT = 5.0
+
+
 class TestConnection(unittest.TestCase):
 
     @classmethod
@@ -16,50 +20,55 @@ class TestConnection(unittest.TestCase):
         self.c_conn_e = Event()
         self.s_e = Event()
         self.c_e = Event()
-        self.s = pycozmo.conn.Connection(server=True)
+        self.started = False
+        # Port 0: the operating system picks a free UDP port, so tests can run in parallel.
+        self.s = pycozmo.conn.Connection(("127.0.0.1", 0), server=True)
+        self.addCleanup(self.s.sock.close)
         self.s.add_handler(pycozmo.protocol_encoder.Connect, lambda cli, pkt: self.s_conn_e.set())
-        self.c = pycozmo.conn.Connection(("127.0.0.1", 5551))
+        self.c = pycozmo.conn.Connection(self.s.sock.getsockname())
+        self.addCleanup(self.c.sock.close)
         self.c.add_handler(pycozmo.protocol_encoder.Connect, lambda cli, pkt: self.c_conn_e.set())
+
+    def tearDown(self):
+        # Runs even when an assertion fails, so no connection or thread outlives its test.
+        if self.started:
+            self.started = False
+            self.c.stop()
+            self.s.stop()
 
     def start(self):
         self.s.start()
         self.c.start()
-
-    def stop(self):
-        self.c.stop()
-        self.s.stop()
+        self.started = True
 
     def connect(self):
         self.c.connect()
-        self.assertTrue(self.s_conn_e.wait(2.0))
-        self.assertTrue(self.c_conn_e.wait(2.0))
-
-    def disconnect(self):
-        self.c.disconnect()
+        self.assertTrue(self.s_conn_e.wait(TIMEOUT))
+        self.assertTrue(self.c_conn_e.wait(TIMEOUT))
 
     def test_connect(self):
         self.start()
         self.connect()
-        self.disconnect()
-        self.stop()
+        self.assertEqual(self.c.state, pycozmo.conn.Connection.CONNECTED)
+        self.c.disconnect()
+        self.assertEqual(self.c.state, pycozmo.conn.Connection.IDLE)
 
     def test_ping(self):
         self.s.add_handler(pycozmo.protocol_encoder.Ping, lambda cli, pkt: self.s_e.set())
         self.c.add_handler(pycozmo.protocol_encoder.Ping, lambda cli, pkt: self.c_e.set())
         self.start()
         self.connect()
-        self.assertTrue(self.c_e.wait(20000.0))
-        self.assertTrue(self.s_e.wait(2.0))
-        self.stop()
+        # The client pings every PING_INTERVAL once connected.
+        self.assertTrue(self.c_e.wait(TIMEOUT))
+        self.assertTrue(self.s_e.wait(TIMEOUT))
 
-    @unittest.skip("Intermittently failing.")
     def test_send_30(self):
         COUNT = 30
         counts = []
 
         def on_set_robot_volume(cli, pkt):
             counts.append(pkt.level)
-            if pkt.level >= COUNT - 2:
+            if pkt.level >= COUNT - 1:
                 self.s_e.set()
 
         self.s.add_handler(pycozmo.protocol_encoder.SetRobotVolume, on_set_robot_volume)
@@ -67,6 +76,21 @@ class TestConnection(unittest.TestCase):
         self.connect()
         for i in range(COUNT):
             self.c.send(pycozmo.protocol_encoder.SetRobotVolume(i))
-        self.assertTrue(self.s_e.wait(5.0))
+        self.assertTrue(self.s_e.wait(TIMEOUT))
         self.assertEqual(counts, list(range(COUNT)))
-        self.stop()
+
+    def test_server_sends_robot_frames_that_the_client_accepts(self):
+        self.start()
+        self.connect()
+        self.assertGreater(self.c.recv_thread.received_frames, 0)
+        self.assertEqual(self.s.recv_thread.discarded_frames, 0)
+
+    def test_client_ignores_frames_outside_of_a_session(self):
+        self.start()
+        self.connect()
+        self.c.disconnect()
+        self.c_conn_e.clear()
+        # A server-side reconnect replays a Connect; the closed client session must not deliver it.
+        self.s.send(pycozmo.protocol_encoder.Connect())
+        self.assertFalse(self.c_conn_e.wait(0.5))
+        self.assertEqual(self.c.state, pycozmo.conn.Connection.IDLE)
