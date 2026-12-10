@@ -6,8 +6,9 @@ Animation controller for audio, image, and animation playback.
 
 import time
 from typing import TYPE_CHECKING, Any
-from collections.abc import Iterable
-from threading import Thread, Lock
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from threading import Thread, Lock, RLock, current_thread
 from collections import deque
 
 from .logger import logger
@@ -15,6 +16,7 @@ from . import protocol_encoder
 from . import util
 from . import robot
 from . import event
+from . import exception
 from . import procedural_face
 from . import image_encoder
 
@@ -41,10 +43,14 @@ class AnimationQueue:
 
     def put_audio(self, pkts: list[protocol_encoder.OutputAudio]) -> None:
         with self.lock:
+            if self.pkt_queue and len(self.audio_queue) + len(pkts) > self.MAXLEN:
+                raise exception.NoSpace("Audio would displace an animation frame.")
             self.audio_queue.extend(pkts)
 
     def put_image(self, pkt: protocol_encoder.DisplayImage) -> None:
         with self.lock:
+            if self.pkt_queue and len(self.image_queue) == self.MAXLEN:
+                raise exception.NoSpace("The animation image queue is full.")
             self.image_queue.append(pkt)
 
     def put_anim_frame(
@@ -53,6 +59,8 @@ class AnimationQueue:
             image_pkt: protocol_encoder.DisplayImage | None,
             pkts: Iterable[protocol_encoder.Packet] | None) -> None:
         with self.lock:
+            if max(len(self.audio_queue), len(self.image_queue), len(self.pkt_queue)) == self.MAXLEN:
+                raise exception.NoSpace("The animation queue is full.")
             self.audio_queue.append(audio_pkt)
             self.image_queue.append(image_pkt)
             self.pkt_queue.append(pkts)
@@ -109,12 +117,16 @@ class AnimationController:
     #: A frame held for lack of room is sent after this long without the robot playing anything: the bytes counted as
     #: waiting on it were lost.
     STALL_TIMEOUT = 0.5
+    MAX_ANIMATION_SECONDS = 20.0
 
     def __init__(self, cli: "Client") -> None:
         self.cli = cli
         self.thread: Thread | None = None
         self.stop_flag = False
         self.queue = AnimationQueue()
+        self._stream_lock = RLock()
+        self._animation_deadline: float | None = None
+        self._wheel_animation: tuple[Thread, int] | None = None
         self.num_frames_played = -1
         self.num_audio_frames_played: int | None = None
         self.frames_sent = 0
@@ -164,8 +176,13 @@ class AnimationController:
         if self.thread:
             self.thread.join()
             self.thread = None
+        self.cancel_wheel_animation()
 
     def _on_animation_state(self, cli: Any, pkt: protocol_encoder.AnimationState) -> None:
+        with self._stream_lock:
+            self._update_animation_state(pkt)
+
+    def _update_animation_state(self, pkt: protocol_encoder.AnimationState) -> None:
         if self._played_base is None:
             # Assume everything sent so far has been played; this underestimates
             # the lead by the frames in flight, which only adds margin.
@@ -185,6 +202,7 @@ class AnimationController:
             self._finish_animation()
 
     def _finish_animation(self):
+        self._finish_motion()
         self.playing_animation = False
         self._clear_last_image_pkt()
         self.cli.conn.post_event(event.EvtAnimationCompleted, self.cli)
@@ -249,16 +267,16 @@ class AnimationController:
         self.playing_animation = True
 
     def _on_animation_ended(self, cli: Any, pkt: protocol_encoder.AnimationEnded) -> None:
-        if self.streaming_animation:
-            # The reply to the EndAnimation of cancel_anim() of a previous animation, which arrives
-            # after the next animation has started: not the end of this one.
-            return
-        self._end_frame = None
-        if self._completed_by_count:
-            # Already reported from the frame count.
-            self._completed_by_count = False
-            return
-        self._finish_animation()
+        with self._stream_lock:
+            if self.streaming_animation or (self._animation_deadline is not None and self._end_frame is None):
+                # The reply to a cancellation can arrive before the next animation has sent its ending frame.
+                return
+            self._end_frame = None
+            if self._completed_by_count:
+                # Already reported from the frame count.
+                self._completed_by_count = False
+                return
+            self._finish_animation()
 
     def _on_animating_change(self, cli: Any, state: bool) -> None:
         pass
@@ -286,15 +304,32 @@ class AnimationController:
         self.cli.conn.send(pkt)
 
         timer = util.FPSTimer(robot.FRAME_RATE)
-        while not self.stop_flag:
-            sent = self._run_frame()
-            for _ in range(self.frame_sleeps() if sent else 1):
-                timer.sleep()
+        try:
+            while not self.stop_flag:
+                sent = self._run_frame()
+                for _ in range(self.frame_sleeps() if sent else 1):
+                    timer.sleep()
+        finally:
+            self.cancel_wheel_animation()
 
         logger.debug("Animation controller stopped...")
 
     def _run_frame(self) -> bool:
         """ Send the audio, image, and animation packets for a single frame. Return False if none was sent. """
+        with self._stream_lock:
+            if self._animation_deadline is not None:
+                reason = None
+                if self._wheel_animation is not None:
+                    owner, origin_id = self._wheel_animation
+                    reason = (self.cli._wheel_motion_error(origin_id) if owner.is_alive()
+                              else "The wheel animation caller exited.")
+                if reason or time.monotonic() >= self._animation_deadline:
+                    logger.debug("Cancelling animation: %s", reason or "playback timed out")
+                    self.cancel_anim()
+                    return False
+            return self._send_next_frame()
+
+    def _send_next_frame(self) -> bool:
         if self.animations_enabled and not self._has_room_for_next_frame():
             return False
 
@@ -340,34 +375,78 @@ class AnimationController:
         return True
 
     def play_audio(self, pkts: list[protocol_encoder.OutputAudio]) -> None:
-        self.queue.put_audio(pkts)
+        with self._stream_lock:
+            self.queue.put_audio(pkts)
 
     def display_image(self, pkt: protocol_encoder.DisplayImage) -> None:
         """ Display an image until clear_screen() is called or another image is displayed. """
-        # Set before queueing, so that procedural face cannot replace the image in between.
-        self.image_displayed = True
-        self.queue.put_image(pkt)
+        with self._stream_lock:
+            self.queue.put_image(pkt)
+            self.image_displayed = True
 
     def clear_screen(self) -> None:
         """ Clear the screen and resume procedural face, if enabled. """
-        self.queue.put_image(protocol_encoder.DisplayImage(image=b"\x3f\x3f"))
-        self.image_displayed = False
+        with self._stream_lock:
+            self.queue.put_image(protocol_encoder.DisplayImage(image=b"\x3f\x3f"))
+            self.image_displayed = False
 
     def play_anim_frame(
             self,
             audio_pkt: protocol_encoder.OutputAudio | None,
             image_pkt: protocol_encoder.DisplayImage | None,
             pkts: Iterable[protocol_encoder.Packet] | None) -> None:
-        self.queue.put_anim_frame(audio_pkt, image_pkt, pkts)
+        with self._stream_lock:
+            self.queue.put_anim_frame(audio_pkt, image_pkt, pkts)
+
+    @contextmanager
+    def animation_submission(self, moves_wheels: bool, num_frames: int) -> Iterator[None]:
+        """Validate and queue a complete clip before allowing the streamer to consume it."""
+        with self._stream_lock:
+            wheel_animation = None
+            if moves_wheels:
+                origin_id = self.cli.pose.origin_id
+                reason = self.cli._wheel_motion_error(origin_id)
+                if reason:
+                    raise exception.InvalidOperation(reason)
+                wheel_animation = (current_thread(), origin_id)
+            try:
+                yield
+            except BaseException:
+                self.queue.clear()
+                raise
+            self._wheel_animation = wheel_animation
+            lead = self.LEAD_FRAMES + self.LEAD_SLACK
+            budget = self.MAX_ANIMATION_SECONDS
+            if moves_wheels:
+                budget = min(budget, (num_frames + lead) / robot.FRAME_RATE + self.STALL_TIMEOUT)
+            self._animation_deadline = time.monotonic() + budget
+
+    def _finish_motion(self) -> None:
+        self._animation_deadline = None
+        if self._wheel_animation is not None:
+            self._wheel_animation = None
+            self.cli.stop_all_motors()
+
+    def cancel_wheel_animation(self) -> None:
+        with self._stream_lock:
+            if self._wheel_animation is not None:
+                self.cancel_anim()
 
     def cancel_anim(self) -> None:
-        self.queue.clear()
-        self.streaming_animation = False
-        self._end_frame = None
-        self._send_frame_packet(protocol_encoder.EndAnimation())
+        with self._stream_lock:
+            self.queue.clear()
+            self.streaming_animation = False
+            self._end_frame = None
+            try:
+                self._send_frame_packet(protocol_encoder.EndAnimation())
+            finally:
+                self._finish_motion()
 
     def enable_animations(self, enabled: bool = True) -> None:
-        self.animations_enabled = bool(enabled)
+        with self._stream_lock:
+            self.animations_enabled = bool(enabled)
+            if not enabled:
+                self.cancel_wheel_animation()
 
     def enable_procedural_face(self, enabled: bool = True) -> None:
         self.procedural_face_enabled = bool(enabled)

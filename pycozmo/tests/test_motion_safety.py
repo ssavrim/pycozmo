@@ -1,0 +1,268 @@
+"""Offline regression tests for Client motion and animation safety."""
+
+import math
+from collections.abc import Iterator
+from threading import Event, Thread
+from unittest.mock import Mock, patch
+
+import pytest
+
+from pycozmo import Client, anim, anim_encoder, event, exception, protocol_encoder as pe, robot, util
+from pycozmo.anim_controller import AnimationQueue
+
+
+@pytest.fixture
+def client() -> Iterator[Client]:
+    with patch("pycozmo.client.conn.Connection", return_value=Mock()):
+        cli = Client(enable_procedural_face=False)
+    yield cli
+    cli._end_motion_session()
+
+
+def report(cli: Client, **kwargs: float) -> None:
+    cli._on_robot_state(cli, pe.RobotState(cliff_data_raw=[0] * 4, **kwargs))
+
+
+def sent(cli: Client) -> list[pe.Packet]:
+    send = cli.conn.send
+    assert isinstance(send, Mock)
+    return [call.args[0] for call in send.call_args_list]
+
+
+@pytest.mark.parametrize("field", ["pose_z", "pose_angle_rad", "pose_pitch_rad", "head_angle_rad", "lift_height_rad",
+                                   "lwheel_speed_mmps", "rwheel_speed_mmps", "accel_x", "gyro_z", "battery_voltage"])
+def test_invalid_state_does_not_replace_state_or_refresh_age(client: Client, field: str) -> None:
+    with patch("pycozmo.client.time.monotonic", return_value=10.0) as clock:
+        assert math.isinf(client.state_age())
+        updates = Mock()
+        client.add_handler(event.EvtRobotStateUpdated, updates)
+        report(client, pose_x=12, status=robot.RobotStatusFlag.CLIFF_DETECTED)
+        clock.return_value = 10.25
+        report(client, **{field: math.nan})
+        assert client.pose.position.x == 12
+        assert client.robot_status == robot.RobotStatusFlag.CLIFF_DETECTED
+        assert client.state_age() == 0.25
+        updates.assert_called_once_with(client)
+
+
+@pytest.mark.parametrize("duration", [-1.0, math.nan, math.inf, -math.inf])
+def test_invalid_motor_durations_send_no_packets(client: Client, duration: float) -> None:
+    for command in (lambda: client.drive_wheels(10, 10, duration=duration),
+                    lambda: client.set_head_angle(0, duration=duration),
+                    lambda: client.set_lift_height(40, duration=duration)):
+        with pytest.raises(ValueError):
+            command()
+    assert sent(client) == []
+
+
+def test_invalid_motion_values_send_no_packets(client: Client) -> None:
+    commands = (
+        lambda: client.drive_wheels(math.nan, 10),
+        lambda: client.drive_wheels(10, math.inf),
+        lambda: client.drive_wheels(10, 10, rwheel_acc=math.nan),
+        lambda: client.turn_in_place(util.Angle(radians=math.inf)),
+        lambda: client.turn_in_place(util.Angle(radians=1), accel=math.nan),
+        lambda: client.set_head_angle(math.nan),
+        lambda: client.set_head_angle(0, accel=math.inf),
+        lambda: client.set_lift_height(40, max_speed=math.inf),
+        lambda: client.move_head(math.nan),
+        lambda: client.move_lift(math.inf),
+        lambda: client.go_to_pose(util.Pose(1, 2, math.inf, angle_z=util.Angle(radians=0))),
+        lambda: client.go_to_pose(util.Pose(1, 2, 0, q0=1, q1=math.inf, q2=0, q3=0), True),
+    )
+    for command in commands:
+        with pytest.raises(ValueError):
+            command()
+    assert sent(client) == []
+
+
+def test_timed_drive_clamps_speed_and_stops_when_interrupted(client: Client) -> None:
+    with patch("pycozmo.client.Timer"), patch("pycozmo.client.time.sleep", side_effect=KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            client.drive_wheels(300, -300, lwheel_acc=1e20, duration=1)
+    drive, stop = sent(client)
+    assert isinstance(drive, pe.DriveWheels)
+    assert drive.lwheel_speed_mmps == robot.MAX_WHEEL_SPEED.mmps
+    assert drive.rwheel_speed_mmps == -robot.MAX_WHEEL_SPEED.mmps
+    assert 0 < drive.lwheel_accel_mmps2 < 1e20
+    assert isinstance(stop, pe.StopAllMotors)
+
+
+def test_expired_deadman_cannot_stop_a_newer_command(client: Client) -> None:
+    def make_timer(seconds: float, callback: object) -> Mock:
+        assert 0 < seconds <= 6
+        return Mock(expire=callback)
+
+    with patch("pycozmo.client.Timer", side_effect=make_timer) as timers:
+        client.drive_wheels(20, 20)
+        first = timers.mock_calls[0].args[1]
+        client.turn_in_place(util.Angle(radians=1000))
+        second = timers.mock_calls[1].args[1]
+        first()
+        assert [type(pkt) for pkt in sent(client)] == [pe.DriveWheels, pe.TurnInPlaceAtAngularSpeed]
+        second()
+    assert isinstance(sent(client)[-1], pe.StopAllMotors)
+
+
+def test_path_handler_catches_immediate_completion_and_ignores_other_paths(client: Client) -> None:
+    report(client, pose_x=5.0)
+    send = client.conn.send
+    assert isinstance(send, Mock)
+
+    def complete_on_send(pkt: pe.Packet) -> None:
+        if isinstance(pkt, pe.ExecutePath):
+            for path_id, kind in ((pkt.event_id + 1, pe.PathEventType.PATH_COMPLETED),
+                                  (pkt.event_id, pe.PathEventType.PATH_STARTED),
+                                  (pkt.event_id, pe.PathEventType.PATH_COMPLETED)):
+                client.dispatch(pe.PathFollowingEvent, client, pe.PathFollowingEvent(event_id=path_id, event_type=kind))
+
+    send.side_effect = complete_on_send
+    client.go_to_pose(util.Pose(25, 0, 0, angle_z=util.Angle(radians=0)), relative_to_robot=True, timeout=0)
+    assert [type(pkt) for pkt in sent(client)] == [
+        pe.ClearPath, pe.AppendPathSegLine, pe.AppendPathSegPointTurn, pe.ExecutePath,
+    ]
+    line = sent(client)[1]
+    assert isinstance(line, pe.AppendPathSegLine)
+    assert line.to_x == 30
+    assert not client.dispatch_handlers[pe.PathFollowingEvent]
+
+
+def test_path_timeout_and_unsafe_state_remove_handler_and_stop(client: Client) -> None:
+    report(client)
+    target = util.Pose(25, 0, 0, angle_z=util.Angle(radians=0))
+    send = client.conn.send
+    assert isinstance(send, Mock)
+
+    def unrelated_path(pkt: pe.Packet) -> None:
+        if isinstance(pkt, pe.ExecutePath):
+            client.dispatch(pe.PathFollowingEvent, client, pe.PathFollowingEvent(
+                event_id=pkt.event_id + 1, event_type=pe.PathEventType.PATH_COMPLETED))
+
+    send.side_effect = unrelated_path
+    with pytest.raises(exception.Timeout):
+        client.go_to_pose(target, timeout=0)
+    assert [type(pkt) for pkt in sent(client)[-2:]] == [pe.StopAllMotors, pe.ClearPath]
+    assert not client.dispatch_handlers[pe.PathFollowingEvent]
+
+    def cliff_on_send(pkt: pe.Packet) -> None:
+        if isinstance(pkt, pe.ExecutePath):
+            report(client, status=robot.RobotStatusFlag.CLIFF_DETECTED)
+
+    send.side_effect = cliff_on_send
+    with pytest.raises(exception.InvalidOperation, match="cliff"):
+        client.go_to_pose(target)
+    assert [type(pkt) for pkt in sent(client)[-2:]] == [pe.StopAllMotors, pe.ClearPath]
+    assert not client.dispatch_handlers[pe.PathFollowingEvent]
+
+
+def test_path_refuses_a_known_edge_along_the_route(client: Client) -> None:
+    report(client, pose_x=100, status=robot.RobotStatusFlag.CLIFF_DETECTED)
+    report(client)
+    with pytest.raises(exception.InvalidOperation, match="known edge"):
+        client.go_to_pose(util.Pose(200, 0, 0, angle_z=util.Angle(radians=0)))
+    assert sent(client) == []
+
+
+def test_animation_queue_refuses_overflow_without_dropping_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(AnimationQueue, "MAXLEN", 1)
+    queue = AnimationQueue()
+    start = pe.StartAnimation(anim_id=1)
+    queue.put_anim_frame(None, None, (start,))
+    with pytest.raises(exception.NoSpace):
+        queue.put_anim_frame(None, None, (pe.EndAnimation(),))
+    assert queue.get() == (None, None, (start,))
+
+
+def test_overlong_animation_rejected_before_it_replaces_current_queue(client: Client) -> None:
+    client.play_anim_ppclip(anim.PreprocessedClip())
+    queued = tuple(client.anim_controller.queue.pkt_queue)
+    before = sent(client)
+    clip = anim.PreprocessedClip({0: [pe.AnimBody(speed=20)], 100_000: [pe.AnimBody(speed=0)]})
+    with pytest.raises(ValueError, match="Animation exceeds"):
+        client.play_anim_ppclip(clip)
+    assert tuple(client.anim_controller.queue.pkt_queue) == queued
+    assert sent(client) == before
+
+
+def test_original_clip_excludes_wheels_by_default_but_explicit_none_opts_in(client: Client) -> None:
+    track = anim_encoder.AnimBodyMotion(speed=20, radius_mm="STRAIGHT", duration_ms=100)
+    clip = anim_encoder.AnimClip("test", [track, anim_encoder.AnimHeadAngle(angle_deg=5)])
+    client._clip_metadata = {"test": Mock(spec=anim_encoder.ClipMetadata)}
+    client._clips = {"test": clip}
+    client.play_anim("test")
+    queued = [type(pkt) for frame in client.anim_controller.queue.pkt_queue for pkt in frame or ()]
+    assert pe.AnimHead in queued
+    assert pe.AnimBody not in queued
+    with pytest.raises(exception.InvalidOperation, match="stale"):
+        client.play_anim("test", allowed_types=None)
+    report(client)
+    client.play_anim("test", allowed_types=None)
+    assert any(isinstance(pkt, pe.AnimBody) and pkt.speed for frame in client.anim_controller.queue.pkt_queue
+               for pkt in frame or ())
+
+
+@pytest.mark.parametrize("hazard", ["cliff", "picked up", "falling", "stale", "known edge", "explicit cancel"])
+def test_wheel_animation_cancels_midstream_and_stops_motors(client: Client, hazard: str) -> None:
+    with patch("pycozmo.client.time.monotonic", return_value=10.0) as clock:
+        report(client)
+        clip = anim.PreprocessedClip({0: [pe.AnimBody(speed=20)], 100: [pe.AnimBody(speed=0)]})
+        client.play_anim_ppclip(clip)
+        controller = client.anim_controller
+        controller._run_frame()
+        controller._run_frame()
+        assert any(isinstance(pkt, pe.AnimBody) and pkt.speed == 20 for pkt in sent(client))
+
+        if hazard == "explicit cancel":
+            client.cancel_anim()
+        else:
+            if hazard == "stale":
+                clock.return_value = 10.75
+            elif hazard == "known edge":
+                report(client, pose_x=100, status=robot.RobotStatusFlag.CLIFF_DETECTED)
+                report(client, pose_x=110)
+            else:
+                flags = {"cliff": robot.RobotStatusFlag.CLIFF_DETECTED, "picked up": robot.RobotStatusFlag.IS_PICKED_UP,
+                         "falling": robot.RobotStatusFlag.IS_FALLING}
+                report(client, status=flags[hazard])
+            assert not controller._run_frame()
+        assert controller.queue.is_empty()
+        assert [type(pkt) for pkt in sent(client)[-2:]] == [pe.EndAnimation, pe.StopAllMotors]
+
+
+def test_recorded_heading_animation_deadline_stops_wheels_even_with_fresh_state(client: Client) -> None:
+    with patch("pycozmo.client.time.monotonic", return_value=10.0) as clock:
+        report(client)
+        client.play_anim_ppclip(anim.PreprocessedClip({0: [pe.TurnToRecordedHeading()]}))
+        controller = client.anim_controller
+        for _ in range(3):
+            assert controller._run_frame()
+        assert any(isinstance(pkt, pe.AnimBody) and pkt.speed == 0 for pkt in sent(client))
+
+        clock.return_value = 11.0
+        report(client)
+        assert not controller._run_frame()
+        assert [type(pkt) for pkt in sent(client)[-2:]] == [pe.EndAnimation, pe.StopAllMotors]
+
+
+def test_wheel_animation_stops_when_its_caller_exits(client: Client) -> None:
+    report(client)
+    queued, finish = Event(), Event()
+
+    def play() -> None:
+        client.play_anim_ppclip(anim.PreprocessedClip({0: [pe.AnimBody(speed=20)]}))
+        queued.set()
+        finish.wait(timeout=2)
+
+    owner = Thread(target=play)
+    owner.start()
+    try:
+        assert queued.wait(timeout=1)
+        assert client.anim_controller._run_frame()
+        assert client.anim_controller._run_frame()
+    finally:
+        finish.set()
+        owner.join(timeout=2)
+    assert not owner.is_alive()
+    report(client)
+    assert not client.anim_controller._run_frame()
+    assert [type(pkt) for pkt in sent(client)[-2:]] == [pe.EndAnimation, pe.StopAllMotors]
