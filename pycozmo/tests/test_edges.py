@@ -170,5 +170,115 @@ class TestCliffRetreat(unittest.TestCase):
         self.assertEqual(r.step(-60, 0, 0, False, 9.0, True), [])
 
 
+class TestNonFiniteFailSafe(unittest.TestCase):
+
+    NON_FINITE = (math.nan, math.inf, -math.inf)
+
+    def test_non_finite_queries_read_as_not_clear(self):
+        t = TableMemory()
+        for x in range(-100, 1, 10):
+            t.note_pose(x, 0, 0, 1)
+
+        for bad in self.NON_FINITE:
+            for turn_args in ((bad, 0.0, 1, 0.0), (0.0, bad, 1, 0.0), (0.0, 0.0, 1, bad)):
+                self.assertEqual(t.edge_distance(*turn_args), 0.0)
+                self.assertFalse(t.can_turn(*turn_args))
+
+            for ahead_args in (
+                (bad, 0.0, 0.0, 1, 0.0),
+                (0.0, bad, 0.0, 1, 0.0),
+                (0.0, 0.0, bad, 1, 0.0),
+                (0.0, 0.0, 0.0, 1, bad),
+            ):
+                self.assertEqual(t.clear_ahead(*ahead_args), 0.0)
+            self.assertEqual(t.clear_ahead(0.0, 0.0, 0.0, 1, 0.0, limit_mm=bad), 0.0)
+            self.assertEqual(t.clear_ahead(0.0, 0.0, 0.0, 1, 0.0, step_mm=bad), 0.0)
+
+            for backup_args in (
+                (bad, 0.0, 0.0, 1),
+                (0.0, bad, 0.0, 1),
+                (0.0, 0.0, bad, 1),
+            ):
+                self.assertEqual(t.backup_room(*backup_args), 0.0)
+            self.assertEqual(t.backup_room(0.0, 0.0, 0.0, 1, limit_mm=bad), 0.0)
+            self.assertEqual(t.backup_room(0.0, 0.0, 0.0, 1, step_mm=bad), 0.0)
+            self.assertEqual(t.backup_room(0.0, 0.0, 0.0, 1, lateral_tolerance_mm=bad), 0.0)
+
+            self.assertFalse(t.on_floor(bad, 0.0))
+            self.assertFalse(t.on_floor(0.0, bad))
+            self.assertFalse(t.on_floor(0.0, 0.0, lateral_tolerance_mm=bad))
+
+    def test_non_finite_inputs_are_never_recorded_and_do_not_corrupt_memory(self):
+        t = TableMemory()
+        t.note_pose(0.0, 0.0, 0.0, 1)
+        t.note_edge(0.0, 0.0, 0.0, 1, 10.0)
+
+        for bad in self.NON_FINITE:
+            t.note_pose(bad, 0.0, 0.0, 1)
+            t.note_pose(0.0, bad, 0.0, 1)
+            t.note_pose(0.0, 0.0, bad, 1)
+            t.note_pose(bad, 0.0, 0.0, 2)
+            t.note_edge(bad, 0.0, 0.0, 1, 11.0)
+            t.note_edge(0.0, bad, 0.0, 1, 11.0)
+            t.note_edge(0.0, 0.0, bad, 1, 11.0)
+            t.note_edge(0.0, 0.0, 0.0, 1, bad)
+            t.note_edge(bad, 0.0, 0.0, 2, 11.0)
+            t.observe(bad, 0.0, 0.0, 1, CLIFF, 11.0)
+            t.observe(0.0, 0.0, 0.0, 1, CLIFF, bad)
+            t.observe(0.0, 0.0, 0.0, 1, PICKED_UP, bad)
+            t.forget_edges_since(bad)
+
+        self.assertEqual(t.origin, 1)
+        self.assertEqual(len(t.poses), 1)
+        self.assertEqual(len(t.edges), 1)
+        self.assertEqual(t.edges[0][3], 10.0)
+        for bad in self.NON_FINITE:
+            self.assertEqual(len(t.edges_known(1, bad)), 1)
+
+        # A NaN/inf lift timestamp must not poison future cliff edge recording.
+        t.observe(100.0, 0.0, 0.0, 1, CLIFF, 20.0)
+        self.assertEqual(len(t.edges), 2)
+
+    def test_cliff_retreat_stops_on_non_finite_init(self):
+        for bad in self.NON_FINITE:
+            cases = (
+                (bad, 0.0, 0.0, 0.0, 100.0),
+                (0.0, bad, 0.0, 0.0, 100.0),
+                (0.0, 0.0, bad, 0.0, 100.0),
+                (0.0, 0.0, 0.0, bad, 100.0),
+                (0.0, 0.0, 0.0, 0.0, bad),
+            )
+            for args in cases:
+                r = CliffRetreat(*args)
+                self.assertEqual(r.goal_mm, 0.0)
+                self.assertEqual(r.phase, "done")
+                self.assertEqual(r.first(), [("stop",), ("done", "stuck")])
+                self.assertEqual(r.step(0.0, 0.0, 0.0, False, 1.0, True), [])
+
+    def test_cliff_retreat_stops_on_non_finite_step_during_backup_or_turn(self):
+        for bad in self.NON_FINITE:
+            for step_args in (
+                (bad, 0.0, 0.0, False, 1.0, True),
+                (0.0, bad, 0.0, False, 1.0, True),
+                (0.0, 0.0, bad, False, 1.0, True),
+                (0.0, 0.0, 0.0, False, bad, True),
+            ):
+                r = CliffRetreat(0.0, 0.0, 0.0, 0.0, room_mm=100.0, rng=random.Random(1))
+                self.assertEqual(r.step(*step_args), [("stop",), ("done", "stuck")])
+                self.assertEqual(r.step(0.0, 0.0, 0.0, False, 2.0, True), [])
+
+            for turn_args in (
+                (bad, 0.0, 0.0, False, 3.0, True),
+                (0.0, bad, 0.0, False, 3.0, True),
+                (0.0, 0.0, bad, False, 3.0, True),
+                (-60.0, 0.0, 0.0, False, bad, True),
+            ):
+                r = CliffRetreat(0.0, 0.0, 0.0, 0.0, room_mm=100.0, rng=random.Random(1))
+                turn_cmds = r.step(-60.0, 0.0, 0.0, False, 2.0, True)
+                self.assertEqual(turn_cmds[:2], [("stop",), ("react", "cliff")])
+                self.assertEqual(r.step(*turn_args), [("stop",), ("done", "stuck")])
+                self.assertEqual(r.step(-60.0, 0.0, 0.0, False, 4.0, True), [])
+
+
 if __name__ == "__main__":
     unittest.main()
