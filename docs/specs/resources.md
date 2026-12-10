@@ -27,6 +27,10 @@ Reference version: **3.4.0, version code 1204**, package `com.anki.cozmo`.
 
 ## Checks
 
+Each input file is first copied to an anonymous temporary file next to the destination; checks and
+extraction read only that copy, so replacing or rewriting the input during preparation has no
+effect on what is extracted. This needs free space for the copy in addition to the resources.
+
 1. **Version**: from `manifest.json` (XAPK) or the OBB name `main.<code>.com.anki.cozmo.obb`.
    Another or unknown version is refused unless explicitly allowed (warning in the manifest).
    Both sources are claims of the input itself.

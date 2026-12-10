@@ -16,7 +16,7 @@ import queue
 import re
 import time
 import argparse
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Optional
 
 import pycozmo
 
@@ -39,10 +39,10 @@ COMPLETE_TIMEOUT = 10.0
 
 safe_file = ""
 verbose = False
+#: File name and contents checked by verify_safe(), so that what was confirmed is what gets sent.
+verified_safe: Optional[tuple[str, bytes]] = None
 
 chunk_id = 0
-#: Received (status, chunk_id) results, not yet checked.
-results: "queue.Queue[tuple[int, int]]" = queue.Queue()
 
 
 class UpdateError(Exception):
@@ -55,24 +55,6 @@ class HeaderError(UpdateError):
     pass
 
 
-def on_firmware_update_result(_: Any, pkt: pycozmo.protocol_encoder.FirmwareUpdateResult) -> None:
-    """ FirmwareUpdateResult packet handler. """
-
-    if verbose:
-        print("Progress: {} bytes / {} chunks; status {}".format(pkt.byte_count, pkt.chunk_id, pkt.status))
-
-    results.put((pkt.status, pkt.chunk_id))
-
-
-def next_result(timeout: float) -> tuple[int, int]:
-    """ Return the next (status, chunk_id) result. Fail if none arrives in time. """
-
-    try:
-        return results.get(timeout=max(timeout, 0.0))
-    except queue.Empty:
-        raise UpdateError("Timed out waiting for the robot to confirm the transfer.") from None
-
-
 def check_ack(status: int, ack_id: int, acked_id: int, sent_id: int) -> None:
     """ Check that a result acknowledges a chunk that was sent and not yet acknowledged. """
 
@@ -83,36 +65,62 @@ def check_ack(status: int, ack_id: int, acked_id: int, sent_id: int) -> None:
             ack_id, acked_id + 1, sent_id))
 
 
-def wait_for_ack(timeout: float, acked_id: int, sent_id: int) -> int:
-    """
-    Wait for at least one acknowledgement and check all those received.
+class Results:
+    """ The FirmwareUpdateResult packets of one transfer. """
 
-    :param acked_id: last chunk ID acknowledged so far, -1 if none.
-    :param sent_id: last chunk ID sent.
-    :return: the last chunk ID acknowledged.
-    """
+    def __init__(self) -> None:
+        #: Received (status, chunk_id, received after the end of transfer was sent), not yet checked.
+        self.queue: "queue.Queue[tuple[int, int, bool]]" = queue.Queue()
+        #: Set when the end of transfer is sent.
+        self.finalizing = False
+        #: Last chunk ID acknowledged, -1 if none.
+        self.acked_id = -1
 
-    status, ack_id = next_result(timeout)
-    while True:
-        check_ack(status, ack_id, acked_id, sent_id)
-        acked_id = ack_id
-        if results.empty():
-            return acked_id
-        status, ack_id = results.get_nowait()
+    def on_result(self, _: Any, pkt: pycozmo.protocol_encoder.FirmwareUpdateResult) -> None:
+        """ FirmwareUpdateResult packet handler. """
 
+        if verbose:
+            print("Progress: {} bytes / {} chunks; status {}".format(pkt.byte_count, pkt.chunk_id, pkt.status))
 
-def wait_for_completion(timeout: float, acked_id: int, sent_id: int) -> None:
-    """ Wait for the completion status, which may follow late chunk acknowledgements. """
+        self.queue.put((pkt.status, pkt.chunk_id, self.finalizing))
 
-    deadline = time.monotonic() + timeout
-    while True:
-        status, ack_id = next_result(deadline - time.monotonic())
-        if status == STATUS_COMPLETE:
-            if ack_id not in (sent_id, END_CHUNK_ID):
-                raise UpdateError("Unexpected completion for chunk {} (expected {}).".format(ack_id, sent_id))
-            return
-        check_ack(status, ack_id, acked_id, sent_id)
-        acked_id = ack_id
+    def next(self, timeout: float) -> tuple[int, int, bool]:
+        """ Return the next result. Fail if none arrives in time. """
+
+        try:
+            return self.queue.get(timeout=max(timeout, 0.0))
+        except queue.Empty:
+            raise UpdateError("Timed out waiting for the robot to confirm the transfer.") from None
+
+    def acknowledge(self, status: int, ack_id: int, sent_id: int) -> None:
+        check_ack(status, ack_id, self.acked_id, sent_id)
+        self.acked_id = ack_id
+
+    def wait_for_ack(self, timeout: float, first_id: int, sent_id: int) -> None:
+        """
+        Wait for the acknowledgement of one of the chunks ``first_id`` to ``sent_id``, and check all those received.
+
+        Late acknowledgements of earlier chunks are accepted, but neither end the wait nor extend it.
+        """
+
+        deadline = time.monotonic() + timeout
+        while self.acked_id < first_id or not self.queue.empty():
+            status, ack_id, _ = self.next(deadline - time.monotonic())
+            self.acknowledge(status, ack_id, sent_id)
+
+    def wait_for_completion(self, timeout: float, sent_id: int) -> None:
+        """ Wait for the completion status, which may follow late chunk acknowledgements. """
+
+        deadline = time.monotonic() + timeout
+        while True:
+            status, ack_id, finalizing = self.next(deadline - time.monotonic())
+            if status == STATUS_COMPLETE:
+                if not finalizing:
+                    raise UpdateError("Unexpected completion before the end of the transfer.")
+                if ack_id != sent_id:
+                    raise UpdateError("Unexpected completion for chunk {} (expected {}).".format(ack_id, sent_id))
+                return
+            self.acknowledge(status, ack_id, sent_id)
 
 
 def send_chunk(cli: pycozmo.client.Client, f: BinaryIO) -> bool:
@@ -148,47 +156,51 @@ def transfer(cli: pycozmo.client.Client, data: bytes) -> None:
     global chunk_id
 
     chunk_id = 0
-    # Discard results of an earlier transfer.
-    while not results.empty():
-        results.get_nowait()
+    results = Results()
 
-    total_chunks = math.ceil(len(data) / CHUNK_SIZE)
-    if verbose:
-        print("Safe size: {} bytes / {} chunks".format(len(data), total_chunks))
-
-    f = io.BytesIO(data)
-
-    print("Initiating update...")
-    send_chunk(cli, f)
-    acked_id = wait_for_ack(INIT_TIMEOUT, -1, 0)
-
-    print("Transferring firmware...")
-    done = False
-    while not done:
+    # Register for FirmwareUpdateResult packets, for the duration of this transfer.
+    handler = cli.add_handler(pycozmo.protocol_encoder.FirmwareUpdateResult, results.on_result)
+    try:
+        total_chunks = math.ceil(len(data) / CHUNK_SIZE)
         if verbose:
-            print("Sending chunk {}/{}...".format(chunk_id+1, total_chunks))
-        # For some reason the robot sends FirmwareUpdateResult only every 2 chunks.
-        first_id = chunk_id
-        send_chunk(cli, f)
-        done = send_chunk(cli, f)
-        # A trailing single chunk may not be confirmed on its own; completion is still required below.
-        if chunk_id - first_id == 2:
-            acked_id = wait_for_ack(ACK_TIMEOUT, acked_id, chunk_id - 1)
+            print("Safe size: {} bytes / {} chunks".format(len(data), total_chunks))
 
-    # Finalize update
-    print("Finalizing update...")
-    pkt = pycozmo.protocol_encoder.FirmwareUpdate(chunk_id=END_CHUNK_ID, data=b"\0" * CHUNK_SIZE)
-    cli.conn.send(pkt)
-    wait_for_completion(COMPLETE_TIMEOUT, acked_id, chunk_id - 1)
+        f = io.BytesIO(data)
+
+        print("Initiating update...")
+        send_chunk(cli, f)
+        results.wait_for_ack(INIT_TIMEOUT, 0, 0)
+
+        print("Transferring firmware...")
+        done = False
+        while not done:
+            if verbose:
+                print("Sending chunk {}/{}...".format(chunk_id+1, total_chunks))
+            # For some reason the robot sends FirmwareUpdateResult only every 2 chunks.
+            first_id = chunk_id
+            send_chunk(cli, f)
+            done = send_chunk(cli, f)
+            # A trailing single chunk may not be confirmed on its own; completion is still required below.
+            if chunk_id - first_id == 2:
+                results.wait_for_ack(ACK_TIMEOUT, first_id, chunk_id - 1)
+
+        # Finalize update
+        print("Finalizing update...")
+        pkt = pycozmo.protocol_encoder.FirmwareUpdate(chunk_id=END_CHUNK_ID, data=b"\0" * CHUNK_SIZE)
+        results.finalizing = True
+        cli.conn.send(pkt)
+        results.wait_for_completion(COMPLETE_TIMEOUT, chunk_id - 1)
+    finally:
+        cli.del_handler(pycozmo.protocol_encoder.FirmwareUpdateResult, handler)
 
 
 def update(cli: pycozmo.client.Client) -> None:
     """ Perform robot OTA firmware update. """
 
-    data, _ = read_safe(safe_file)
-
-    # Register for FirmwareUpdateResult packets.
-    cli.add_handler(pycozmo.protocol_encoder.FirmwareUpdateResult, on_firmware_update_result)
+    if verified_safe is not None and verified_safe[0] == safe_file:
+        data = verified_safe[1]
+    else:
+        data, _ = read_safe(safe_file)
 
     transfer(cli, data)
 
@@ -235,8 +247,11 @@ def read_safe(fspec: str) -> tuple[bytes, dict[str, Any]]:
 
 
 def verify_safe(fspec: str, signature: bool) -> None:
-    """ Perform .safe file sanity check. """
+    """ Perform .safe file sanity check. The checked contents are kept for update(). """
 
+    global verified_safe
+
+    verified_safe = None
     try:
         data, header = read_safe(fspec)
     except HeaderError as e:
@@ -250,6 +265,7 @@ def verify_safe(fspec: str, signature: bool) -> None:
         print(json.dumps(header, indent=4, separators=(",", ": ")))
         sys.exit(0)
     else:
+        verified_safe = (fspec, data)
         print("Firmware version {}, {} bytes, SHA-256 {}".format(
             header["version"], len(data), hashlib.sha256(data).hexdigest()))
 

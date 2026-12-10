@@ -267,6 +267,42 @@ def test_reference_checksums_need_no_option(tmp_path, monkeypatch):
     assert not any("differs" in w for w in manifest.warnings)
 
 
+@pytest.mark.parametrize("inputs", ["obb", "apk+obb"])
+def test_checked_bytes_are_extracted_when_input_is_replaced(tmp_path, monkeypatch, inputs):
+    checked = "assets/cozmo_resources/config/origin.txt"
+    good = obb_bytes({checked: b"reference"})
+    obb = tmp_path / "main.1204.com.anki.cozmo.obb"
+    obb.write_bytes(obb_bytes({checked: b"tampered"}))
+    monkeypatch.setattr(resources, "REFERENCE_OBB_SHA256", hashlib.sha256(good).hexdigest())
+    source, kwargs = obb, {}
+    if inputs == "apk+obb":
+        source = tmp_path / "cozmo.apk"
+        source.write_bytes(apk_bytes())
+        monkeypatch.setattr(resources, "REFERENCE_APK_SHA256", hashlib.sha256(source.read_bytes()).hexdigest())
+        kwargs["obb"] = obb
+    original_kind = resources._kind
+
+    def replace_then_identify(z):
+        # The path gets the reference content once the OBB has been opened.
+        if "assets/resources.txt" in z.namelist():
+            replacement = tmp_path / "replacement"
+            replacement.write_bytes(good)
+            replacement.replace(obb)
+        return original_kind(z)
+
+    monkeypatch.setattr(resources, "_kind", replace_then_identify)
+    dest = tmp_path / "assets"
+    try:
+        manifest = resources.prepare(source, dest=dest, **kwargs)
+    except resources.ResourceError as e:
+        assert "OBB differs" in str(e)
+        assert not dest.exists()
+    else:
+        assert manifest.obb_sha256 == hashlib.sha256(good).hexdigest()
+        assert (dest / "cozmo_resources/config/origin.txt").read_bytes() == b"reference"
+    assert not list(tmp_path.glob(".assets.*"))
+
+
 def test_other_options_do_not_allow_unverified(tmp_path):
     with pytest.raises(resources.ResourceError, match="differs"):
         resources.prepare(xapk(tmp_path / "c.xapk"), dest=tmp_path / "a", allow_other_version=True,

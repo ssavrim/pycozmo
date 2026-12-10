@@ -12,6 +12,8 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from pycozmo import event, protocol_encoder
+
 
 HEADER = {"version": 2381, "wifiSig": "a" * 40, "rtipSig": "b" * 40, "bodySig": "c" * 40}
 
@@ -37,7 +39,7 @@ def safe_bytes(chunks=6, header=HEADER):
     return raw.ljust(1024, b"\0") + b"\x5a" * (1024 * (chunks - 1))
 
 
-class FakeRobot:
+class FakeRobot(event.Dispatcher):
     """
     Confirms chunk 0, then every second chunk, then completion, like the real robot is documented to.
 
@@ -45,16 +47,16 @@ class FakeRobot:
     """
 
     def __init__(self, replies=None):
+        super().__init__()
         self.replies = replies or {}
         self.sent = []
-        self.handler = Mock()
+        self.data = b""
         self.conn = SimpleNamespace(send=self.send)
-
-    def add_handler(self, _, handler):
-        self.handler = handler
 
     def send(self, pkt):
         self.sent.append(pkt.chunk_id)
+        if pkt.chunk_id != 0xFFFF:
+            self.data += pkt.data
         if pkt.chunk_id in self.replies:
             replies = self.replies[pkt.chunk_id]
         elif pkt.chunk_id == 0xFFFF:
@@ -64,7 +66,8 @@ class FakeRobot:
         else:
             replies = []
         for status, chunk_id in replies:
-            self.handler(None, SimpleNamespace(status=status, chunk_id=chunk_id, byte_count=0))
+            self.dispatch(protocol_encoder.FirmwareUpdateResult, None,
+                          SimpleNamespace(status=status, chunk_id=chunk_id, byte_count=0))
 
 
 def run_update(tool, tmp_path, robot, data):
@@ -115,6 +118,11 @@ def test_late_confirmation_before_completion(tool, tmp_path):
     # Completion missing or for another chunk.
     ({0xFFFF: []}, "Timed out", 0xFFFF),
     ({0xFFFF: [(10, 2)]}, "Unexpected completion", 0xFFFF),
+    ({0xFFFF: [(10, 0xFFFF)]}, "Unexpected completion", 0xFFFF),
+    # Only a late confirmation of the previous batch (chunks 1 and 2) for chunks 3 and 4.
+    ({2: [(0, 1)], 4: [(0, 2)]}, "Timed out", 4),
+    # Completion received before the end of the transfer was sent, with a trailing single chunk (7).
+    ({7: [(10, 7)], 0xFFFF: []}, "before the end", 0xFFFF),
 ])
 def test_failed_update(tool, tmp_path, replies, message, last_sent):
     robot = FakeRobot(replies)
@@ -122,6 +130,44 @@ def test_failed_update(tool, tmp_path, replies, message, last_sent):
         run_update(tool, tmp_path, robot, safe_bytes(8))
     # Nothing more is sent after the failure.
     assert robot.sent[-1] == last_sent
+
+
+def test_late_confirmation_then_current_one(tool, tmp_path):
+    robot = FakeRobot({2: [(0, 1)], 4: [(0, 2), (0, 4)]})
+    run_update(tool, tmp_path, robot, safe_bytes(8))
+    assert robot.sent[-1] == 0xFFFF
+
+
+@pytest.mark.parametrize("first_replies", [{}, {2: [(3, 2)]}])
+def test_second_attempt_on_same_client(tool, tmp_path, first_replies):
+    robot = FakeRobot(first_replies)
+    if first_replies:
+        with pytest.raises(tool.UpdateError):
+            run_update(tool, tmp_path, robot, safe_bytes())
+    else:
+        run_update(tool, tmp_path, robot, safe_bytes())
+    assert not robot.dispatch_handlers[protocol_encoder.FirmwareUpdateResult]
+    robot.replies = {}
+    robot.sent.clear()
+    run_update(tool, tmp_path, robot, safe_bytes())
+    assert robot.sent[-1] == 0xFFFF
+
+
+def test_confirmed_image_is_the_one_sent(tool, tmp_path, monkeypatch):
+    path = tmp_path / "cozmo.safe"
+    confirmed = safe_bytes(6)
+    path.write_bytes(confirmed)
+    monkeypatch.setattr("sys.argv", ["pycozmo_update.py", str(path)])
+
+    def replace_file_then_confirm(_):
+        path.write_bytes(safe_bytes(4, header=dict(HEADER, version=9999)))
+        return "yes"
+
+    monkeypatch.setattr("builtins.input", replace_file_then_confirm)
+    robot = FakeRobot()
+    tool.pycozmo.connect.return_value.__enter__.return_value = robot
+    tool.main()
+    assert robot.data == confirmed
 
 
 @pytest.mark.parametrize("data,code", [
