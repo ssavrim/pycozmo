@@ -56,6 +56,11 @@ FLOOR_TOLERANCE_MM = 5.0
 Command = tuple[Any, ...]
 
 
+def _all_finite(*values: float) -> bool:
+    """ Whether every value is a finite number. """
+    return all(math.isfinite(v) for v in values)
+
+
 def _angle(value: float) -> float:
     """ An angle in radians, wrapped to -pi..pi. """
     return math.atan2(math.sin(value), math.cos(value))
@@ -83,6 +88,18 @@ class TableMemory:
         self.poses: deque[tuple[float, float, float]] = deque(maxlen=self.MAX_POSES)       # x, y, heading
         self.edges: deque[tuple[float, float, float, float]] = deque(maxlen=self.MAX_EDGES)   # x, y, heading, seen
         self._grace_until = 0.0
+        self._invalid_origins: dict[int, None] = {}
+
+    def _mark_invalid(self, origin: int) -> None:
+        if math.isfinite(origin):
+            if origin not in self._invalid_origins and len(self._invalid_origins) >= self.MAX_EDGES:
+                self._invalid_origins.pop(next(iter(self._invalid_origins)))
+            self._invalid_origins[origin] = None
+        elif self.origin is not None:
+            self._mark_invalid(self.origin)
+
+    def _clear_invalid(self, origin: int) -> None:
+        self._invalid_origins.pop(origin, None)
 
     def _use(self, origin: int) -> None:
         if origin != self.origin:
@@ -100,19 +117,31 @@ class TableMemory:
         the sensor for a moment (it sees one again while the robot is put down). Otherwise a cliff flag records an
         edge, except on the charger (its platform edge looks like a drop while the robot climbs on or off).
         """
+        if not math.isfinite(now):
+            self._mark_invalid(origin)
+            return
+        pose_valid = _all_finite(x, y, heading, origin)
+        if pose_valid:
+            self._clear_invalid(origin)
+        else:
+            self._mark_invalid(origin)
         lifted = bool(flags & (robot.RobotStatusFlag.IS_PICKED_UP | robot.RobotStatusFlag.IS_FALLING))
         if lifted:
             if now >= self._grace_until:
                 self.forget_edges_since(now - self.LIFT_EDGE_LEAD_S)
             self._grace_until = now + self.PUT_DOWN_GRACE_S
-        else:
+        elif pose_valid:
             self.note_pose(x, y, heading, origin)
-        if (flags & robot.RobotStatusFlag.CLIFF_DETECTED and not lifted
+        if (pose_valid and flags & robot.RobotStatusFlag.CLIFF_DETECTED and not lifted
                 and not flags & robot.RobotStatusFlag.IS_ON_CHARGER and now >= self._grace_until):
             self.note_edge(x, y, heading, origin, now)
 
     def note_pose(self, x: float, y: float, heading: float, origin: int) -> None:
         """ The robot is at this pose: its footprint is floor. """
+        if not _all_finite(x, y, heading, origin):
+            self._mark_invalid(origin)
+            return
+        self._clear_invalid(origin)
         self._use(origin)
         if self.poses:
             px, py, ph = self.poses[-1]
@@ -122,8 +151,15 @@ class TableMemory:
 
     def note_edge(self, x: float, y: float, heading: float, origin: int, now: float) -> None:
         """ The sensor sees a drop with the robot at this pose. """
-        self._use(origin)
+        if not _all_finite(x, y, heading, origin, now):
+            self._mark_invalid(origin)
+            return
         ex, ey = x + SENSOR_MM * math.cos(heading), y + SENSOR_MM * math.sin(heading)
+        if not _all_finite(ex, ey):
+            self._mark_invalid(origin)
+            return
+        self._clear_invalid(origin)
+        self._use(origin)
         for i, (ox, oy, oh, _) in enumerate(self.edges):
             if math.hypot(ex - ox, ey - oy) < self.EDGE_MERGE_MM:
                 self.edges[i] = (ox, oy, oh, now)
@@ -132,24 +168,42 @@ class TableMemory:
 
     def forget_edges_since(self, since: float) -> None:
         """ Drop the edges seen at or after ``since``. """
+        if not math.isfinite(since):
+            return
         self.edges = deque((e for e in self.edges if e[3] < since), maxlen=self.MAX_EDGES)
 
     def edges_known(self, origin: int, now: float) -> list[tuple[float, float, float, float]]:
         """ The edges of the origin that were seen within EDGE_TTL_S. """
-        return [e for e in self.edges if origin == self.origin and now - e[3] <= self.EDGE_TTL_S]
+        if origin != self.origin:
+            return []
+        if not math.isfinite(now):
+            return list(self.edges)
+        return [e for e in self.edges if not math.isfinite(e[3]) or now - e[3] <= self.EDGE_TTL_S]
 
     def edge_distance(self, x: float, y: float, origin: int, now: float) -> float:
         """ Distance from a point to the nearest known edge segment (infinity if none). """
+        if not _all_finite(x, y, origin, now) or origin in self._invalid_origins:
+            return 0.0
         best = math.inf
-        for ex, ey, heading, _ in self.edges_known(origin, now):
+        for ex, ey, heading, seen in self.edges_known(origin, now):
+            if not _all_finite(ex, ey, heading, seen):
+                return 0.0
             # The segment lies across the heading, centered on the drop.
             ux, uy = -math.sin(heading), math.cos(heading)
-            t = max(-EDGE_HALF_SPAN_MM, min(EDGE_HALF_SPAN_MM, (x - ex) * ux + (y - ey) * uy))
-            best = min(best, math.hypot(x - (ex + t * ux), y - (ey + t * uy)))
+            proj = (x - ex) * ux + (y - ey) * uy
+            if not math.isfinite(proj):
+                return 0.0
+            t = max(-EDGE_HALF_SPAN_MM, min(EDGE_HALF_SPAN_MM, proj))
+            dist = math.hypot(x - (ex + t * ux), y - (ey + t * uy))
+            if not math.isfinite(dist):
+                return 0.0
+            best = min(best, dist)
         return best
 
     def can_turn(self, x: float, y: float, origin: int, now: float) -> bool:
         """ Whether the body can turn on the spot at this position without swinging over a known edge. """
+        if not _all_finite(x, y, origin, now):
+            return False
         return self.edge_distance(x, y, origin, now) >= SWEEP_MM + TURN_MARGIN_MM
 
     def on_floor(self, px: float, py: float, lateral_tolerance_mm: float = FLOOR_TOLERANCE_MM) -> bool:
@@ -157,7 +211,11 @@ class TableMemory:
         Whether a point is within the footprint of a recorded pose, with a tolerance around it (FLOOR_TOLERANCE_MM along
         the robot, and ``lateral_tolerance_mm`` across it).
         """
+        if not _all_finite(px, py, lateral_tolerance_mm):
+            return False
         for x, y, heading in self.poses:
+            if not _all_finite(x, y, heading):
+                continue
             c, s = math.cos(heading), math.sin(heading)
             dx, dy = px - x, py - y
             along, across = dx * c + dy * s, -dx * s + dy * c
@@ -176,7 +234,9 @@ class TableMemory:
         while it backs up, moves them sideways by several millimeters: ``lateral_tolerance_mm`` is how far to the side
         of the strip they may be.
         """
-        if origin != self.origin or not self.poses:
+        if (not _all_finite(x, y, heading, origin, limit_mm, step_mm, lateral_tolerance_mm)
+                or limit_mm <= 0.0 or step_mm <= 0.0 or origin != self.origin or not self.poses
+                or origin in self._invalid_origins):
             return 0.0
         c, s = math.cos(heading), math.sin(heading)
         room, d = 0.0, step_mm
@@ -193,6 +253,9 @@ class TableMemory:
     def clear_ahead(self, x: float, y: float, heading: float, origin: int, now: float,
                     limit_mm: float = 300.0, step_mm: float = 10.0) -> float:
         """ How far the robot can drive forward before its front nears a known edge. """
+        if (not _all_finite(x, y, heading, origin, now, limit_mm, step_mm)
+                or limit_mm <= 0.0 or step_mm <= 0.0):
+            return 0.0
         c, s = math.cos(heading), math.sin(heading)
         d = 0.0
         while d < limit_mm:
@@ -228,21 +291,37 @@ class CliffRetreat:
         self.rng = rng or random.Random()
         self.start = (x, y)
         self.started = now
-        self.goal_mm = min(self.BACKUP_MM, max(room_mm, self.MIN_BACKUP_MM))
-        self.phase = "backup"
         self.target = heading
         self.sign = 1.0
+        if not _all_finite(x, y, heading, now, room_mm):
+            self.goal_mm = 0.0
+            self.phase = "done"
+            return
+        self.goal_mm = min(self.BACKUP_MM, max(room_mm, self.MIN_BACKUP_MM))
+        self.phase = "backup"
 
     def first(self) -> list[Command]:
+        if self.phase == "done":
+            return [("stop",), ("done", "stuck")]
         return [("stop",), ("wheels", -self.BACKUP_MMPS, -self.BACKUP_MMPS)]
 
     def step(self, x: float, y: float, heading: float, cliff: bool, now: float, can_turn: bool) -> list[Command]:
         """ The commands for the robot at this pose; ``cliff`` is the cliff flag, ``can_turn`` TableMemory.can_turn. """
         if self.phase == "done":
             return []
+        if not _all_finite(x, y, heading, now):
+            self.phase = "done"
+            return [("stop",), ("done", "stuck")]
+        elapsed = now - self.started
+        if not math.isfinite(elapsed):
+            self.phase = "done"
+            return [("stop",), ("done", "stuck")]
         if self.phase == "backup":
             travelled = math.hypot(x - self.start[0], y - self.start[1])
-            if travelled < self.goal_mm and now - self.started < self.BACKUP_TIMEOUT_S:
+            if not math.isfinite(travelled):
+                self.phase = "done"
+                return [("stop",), ("done", "stuck")]
+            if travelled < self.goal_mm and elapsed < self.BACKUP_TIMEOUT_S:
                 return [("wheels", -self.BACKUP_MMPS, -self.BACKUP_MMPS)]
             if cliff:
                 self.phase = "done"
@@ -257,7 +336,7 @@ class CliffRetreat:
             return [("stop",), ("react", "cliff"), ("wheels", -self.TURN_MMPS * self.sign, self.TURN_MMPS * self.sign)]
         # Turning.
         error = _angle(self.target - heading) * self.sign
-        if cliff or error <= math.radians(4) or now - self.started > self.TURN_TIMEOUT_S:
+        if not math.isfinite(error) or cliff or error <= math.radians(4) or elapsed > self.TURN_TIMEOUT_S:
             self.phase = "done"
-            return [("stop",), ("done", "stuck" if cliff else "safe")]
+            return [("stop",), ("done", "stuck" if cliff or not math.isfinite(error) else "safe")]
         return [("wheels", -self.TURN_MMPS * self.sign, self.TURN_MMPS * self.sign)]

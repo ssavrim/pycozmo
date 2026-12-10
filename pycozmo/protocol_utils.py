@@ -174,13 +174,13 @@ class BinaryReader(object):
 
     def seek_set(self, offset: int) -> None:
         if offset < 0 or offset > len(self._buffer):
-            ValueError("Invalid offset.")
+            raise ValueError("Invalid offset.")
         self._index = offset
 
     def seek_cur(self, offset: int) -> None:
         offset += self._index
         if offset < 0 or offset > len(self._buffer):
-            ValueError("Invalid offset.")
+            raise ValueError("Invalid offset.")
         self._index = offset
 
     def tell(self):
@@ -194,6 +194,8 @@ class BinaryReader(object):
     def read_farray(self, fmt, length):
         """ Reads in a fixed-length array of the given format and length. """
         result: Any
+        if length < 0:
+            raise ValueError("Invalid array length {}.".format(length))
         if fmt == "B" and length > 1:
             if self._index + length > len(self._buffer):
                 raise IndexError('Buffer not large enough to read serialized message. Received {0} bytes.'.format(
