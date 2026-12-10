@@ -1,15 +1,19 @@
 
+import contextlib
 import importlib.util
 import io
 import math
+import threading
 import unittest
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 from PIL import Image
 
-from pycozmo import anim_encoder, camera, event, protocol_encoder, robot
-from pycozmo.mcp_server import ANIMATION_TIMEOUT, TURN_COAST_DEG, Limits, RobotController, ToolError, build_server
+from pycozmo import anim_encoder, camera, event, mcp_server, protocol_encoder, robot
+from pycozmo.mcp_server import (
+    ANIMATION_TIMEOUT, MAX_STATE_AGE, TURN_COAST_DEG, Limits, RobotController, ToolError, build_server)
 
 
 class Clock:
@@ -47,6 +51,10 @@ class FakeClient:
         self.turning = 0.0              # radians per second
         self.camera_since: float | None = None
         self.clock: Any = None
+        self.age = 0.0                  # seconds since the last robot state
+
+    def state_age(self) -> float:
+        return self.age
 
     def advance(self, seconds: float) -> None:
         angle = self.pose.rotation.angle_z
@@ -707,3 +715,241 @@ class TestAnimationWheels(unittest.TestCase):
     def test_without_wheels_a_cliff_does_not_stop_the_animation(self):
         self.fake.robot_status = robot.RobotStatusFlag.CLIFF_DETECTED
         self.assertTrue(self.controller.play_animation("A")["finished"])
+
+
+def after(controller: RobotController, clock: Clock, seconds: float, action: Any) -> None:
+    """ Do something once, while the controller sleeps, when the clock passes ``seconds``. """
+    original_sleep = controller._sleep
+    done: list[bool] = []
+
+    def sleep(duration: float) -> None:
+        original_sleep(duration)
+        if clock.now > seconds and not done:
+            done.append(True)
+            action()
+
+    controller._sleep = sleep
+
+
+class HookedLock:
+    """ The lock of the controller, with something that happens while a call waits for it. """
+
+    def __init__(self, hook: Any) -> None:
+        self.lock = threading.RLock()
+        self.hook: Any = hook
+
+    def __enter__(self) -> None:
+        hook, self.hook = self.hook, None
+        if hook is not None:
+            hook()
+        self.lock.acquire()
+
+    def __exit__(self, *_: Any) -> None:
+        self.lock.release()
+
+
+def moves(fake: FakeClient) -> list[tuple[Any, ...]]:
+    """ The calls that set the wheels in motion. """
+    return [c for c in fake.calls if c[0] in ("drive", "turn", "anim")]
+
+
+class TestStaleState(unittest.TestCase):
+
+    def setUp(self):
+        self.controller, self.fake, self.clock = make()
+        self.controller.connect()
+        self.calls = (lambda: self.controller.drive(50), lambda: self.controller.drive(-50),
+                      lambda: self.controller.turn(90),
+                      lambda: self.controller.play_animation("A", wheels=True))
+
+    def test_no_motion_on_a_stale_or_missing_state(self):
+        for age in (MAX_STATE_AGE + 0.01, math.inf, math.nan):
+            self.fake.age = age
+            for call in self.calls:
+                with self.assertRaisesRegex(ToolError, "stale"):
+                    call()
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.fake.user_handlers(), [])
+
+    def test_a_recent_state_is_enough(self):
+        self.fake.age = MAX_STATE_AGE - 0.01
+        self.assertIsNone(self.controller.drive(20)["stopped_by"])
+
+    def test_what_does_not_move_the_wheels_still_works(self):
+        self.fake.age = math.inf
+        self.controller.move_head(0)
+        self.assertTrue(self.controller.play_animation("A")["finished"])
+
+    def test_a_state_that_freezes_stops_the_movement(self):
+        self.fake.anim_ends = False
+        for call in self.calls:
+            self.fake.age = 0.0
+            self.fake.calls.clear()
+            controller_sleep = self.controller._sleep
+            start = self.clock.now
+            after(self.controller, self.clock, start + 0.2, lambda: setattr(self.fake, "age", 1.0))
+            self.assertEqual(call()["stopped_by"], "stale state")
+            self.assertEqual(self.fake.calls[-1], ("stop",))
+            self.assertLess(self.clock.now - start, 1.0)
+            self.controller._sleep = controller_sleep
+
+
+class TestStopRaces(unittest.TestCase):
+
+    def setUp(self):
+        self.controller, self.fake, self.clock = make()
+        self.controller.connect()
+        self.fake.anim_ends = False
+        self.calls = (lambda: self.controller.drive(50), lambda: self.controller.turn(90),
+                      lambda: self.controller.play_animation("A", wheels=True),
+                      lambda: self.controller.play_animation("A"))
+
+    def test_a_stop_before_the_start_is_not_erased(self):
+        for call in self.calls:
+            self.fake.calls.clear()
+            self.controller._lock = HookedLock(self.controller.stop)       # type: ignore[assignment]
+            self.assertEqual(call()["stopped_by"], "stop")
+            self.assertEqual(moves(self.fake), [])
+
+    def test_a_stop_while_the_wheels_start_is_sent_after_them(self):
+        original = self.fake.drive_wheels
+        threads = []
+
+        def drive_wheels(left: float, right: float) -> None:
+            thread = threading.Thread(target=self.controller.stop)
+            threads.append(thread)
+            thread.start()
+            thread.join(0.2)            # the stop waits for the command of the wheels
+            original(left, right)
+
+        self.fake.drive_wheels = drive_wheels                              # type: ignore[method-assign]
+        original_sleep = self.controller._sleep
+
+        def sleep(seconds: float) -> None:
+            threads[0].join(2.0)
+            original_sleep(seconds)
+
+        self.controller._sleep = sleep
+        self.assertEqual(self.controller.drive(50)["stopped_by"], "stop")
+        self.assertEqual(self.fake.calls[:2], [("drive", 40.0, 40.0), ("stop",)])
+
+    def test_a_stop_while_the_animation_is_queued_cancels_it(self):
+        original = self.fake.play_anim_group
+
+        def play_anim_group(name: str, *, allowed_types: Any = None) -> str | None:
+            self.controller.stop()
+            return original(name, allowed_types=allowed_types)
+
+        self.fake.play_anim_group = play_anim_group                        # type: ignore[method-assign]
+        for wheels in (False, True):
+            self.fake.calls.clear()
+            self.assertEqual(self.controller.play_animation("A", wheels=wheels)["stopped_by"], "stop")
+            after_start = self.fake.calls[self.fake.calls.index(moves(self.fake)[0]):]
+            self.assertIn(("cancel_anim",), after_start)
+
+    def test_disconnect_ends_a_movement_that_waits(self):
+        self.controller._lock = HookedLock(self.controller.disconnect)     # type: ignore[assignment]
+        with self.assertRaises(ToolError):
+            self.controller.drive(50)
+        self.assertEqual(moves(self.fake), [])
+
+
+class TestRecheckAfterTheLock(unittest.TestCase):
+    """ What changes while a call waits for another movement to end is taken into account. """
+
+    def test_a_cliff_or_a_pick_up_during_the_wait_refuses_the_movement(self):
+        for attribute, value in (("robot_status", robot.RobotStatusFlag.CLIFF_DETECTED), ("robot_picked_up", True),
+                                 ("age", 5.0)):
+            for call in (lambda c: c.drive(50), lambda c: c.turn(90), lambda c: c.play_animation("A", wheels=True)):
+                controller, fake, _ = make()
+                controller.connect()
+                controller._lock = HookedLock(                              # type: ignore[assignment]
+                    lambda: setattr(fake, attribute, value))
+                with self.assertRaises(ToolError):
+                    call(controller)
+                self.assertEqual(fake.calls, [])
+
+    def test_the_edge_limit_is_computed_after_the_wait(self):
+        controller, fake, _ = make(edge_guard=True)
+        controller.connect()
+        fake.pose.position.x, fake.pose.position.y = 0.0, 0.0
+        fake.pose.rotation.angle_z.radians = 0.0
+        controller._lock = HookedLock(                                      # type: ignore[assignment]
+            lambda: controller.memory.note_edge(150.0, 0.0, 0.0, 1, 0.0))
+        self.assertEqual(controller.drive(200, 40)["limited_by"], "known edge")
+
+
+class TestFailedStart(unittest.TestCase):
+
+    def test_the_wheels_are_stopped_when_the_start_fails(self):
+        controller, fake, _ = make()
+        controller.connect()
+
+        def broken(*_: Any) -> None:
+            fake.calls.append(("partial start",))
+            raise OSError("lost")
+
+        fake.drive_wheels = fake.turn_in_place = broken        # type: ignore[method-assign, assignment]
+        for call in (lambda: controller.drive(50), lambda: controller.turn(90)):
+            fake.calls.clear()
+            with self.assertRaises(OSError):
+                call()
+            self.assertEqual(fake.calls, [("partial start",), ("stop",)])
+
+    def test_a_wheel_animation_that_fails_to_start_is_cancelled(self):
+        controller, fake, _ = make()
+        controller.connect()
+
+        def broken(*_: Any, **__: Any) -> None:
+            raise OSError("lost")
+
+        fake.play_anim_group = broken                                      # type: ignore[method-assign]
+        with self.assertRaises(ToolError):
+            controller.play_animation("A", wheels=True)
+        self.assertEqual(fake.calls, [("cancel_anim",), ("stop",)])
+        self.assertEqual(fake.user_handlers(), [])
+
+
+class TestWheelAnimationEnd(unittest.TestCase):
+
+    def test_a_reported_end_still_cancels_the_queued_frames(self):
+        controller, fake, _ = make()
+        controller.connect()
+        self.assertTrue(controller.play_animation("A", wheels=True)["finished"])
+        self.assertEqual(fake.calls[-2:], [("cancel_anim",), ("stop",)])
+
+    def test_an_edge_that_comes_within_reach_stops_it(self):
+        controller, fake, clock = make(edge_guard=True)
+        controller.connect()
+        fake.anim_ends = False
+        x, y = fake.pose.position.x, fake.pose.position.y
+        after(controller, clock, 0.2, lambda: controller.memory.note_edge(x, y, 0.0, 1, clock.now))
+        self.assertEqual(controller.play_animation("A", wheels=True)["stopped_by"], "known edge")
+        self.assertEqual(fake.calls[-2:], [("cancel_anim",), ("stop",)])
+
+
+class TestLimits(unittest.TestCase):
+
+    def test_limits_must_be_positive_and_finite(self):
+        for value in (math.nan, math.inf, -math.inf, 0.0, -1.0):
+            for name in ("max_drive_mm", "max_speed_mmps", "default_speed_mmps", "max_turn_deg", "turn_speed_dps",
+                         "max_seconds"):
+                with self.assertRaises(ValueError):
+                    Limits(**{name: value})
+
+    def test_the_command_line_refuses_numbers_that_are_not_finite(self):
+        for option in ("--max-speed", "--max-drive"):
+            for value in ("nan", "inf", "-inf", "fast"):
+                with mock.patch.object(mcp_server, "build_server") as build, \
+                        contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                    mcp_server.main(["{}={}".format(option, value)])
+                self.assertEqual(raised.exception.code, 2)
+                build.assert_not_called()
+
+    def test_the_command_line_limits_are_clamped_with_a_warning(self):
+        with mock.patch.object(mcp_server, "build_server") as build, \
+                self.assertLogs(mcp_server.logger, "WARNING") as logs:
+            self.assertEqual(mcp_server.main(["--max-speed=1000", "--max-drive=50"]), 0)
+        limits = build.call_args.args[0].limits
+        self.assertEqual((limits.max_speed_mmps, limits.max_drive_mm), (robot.MAX_WHEEL_SPEED.mmps, 50.0))
+        self.assertEqual(len(logs.records), 1)

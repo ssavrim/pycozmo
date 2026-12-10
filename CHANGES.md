@@ -3,6 +3,39 @@ Revision History
 
 Unreleased
 ----------
+- Transport (audit #28): `StopAllMotors` has a reserved slot in the send window, goes before unsent commands and
+    discards the queued motion and path commands; unacknowledged packets are resent even when no acknowledgement was
+    ever received, and frames of a split batch carry the sequence number of their own last packet. An acknowledgement is
+    not proof that the motors stopped (docs/architecture.md).
+- Transport (audit #28): send errors are logged instead of silently ignored, and a packet that cannot be serialized is
+    dropped instead of blocking the ones after it. A client ignores frames outside of a session, engine-only frame types
+    and acknowledgements of packets never sent; packets of a closed session are not dispatched. A packet cannot be read
+    past its declared length, malformed frames raise `ValueError` instead of failing an assertion, and a packet that
+    cannot be decoded is not acknowledged, so that it is sent again. The protocol still has no authentication.
+- `Client` motion (audit #28): values that are not finite raise `ValueError`, and speeds, accelerations, head angle,
+    lift height and durations are limited (a `drive_wheels` duration to 10 s; the motors are also stopped when the wait
+    is interrupted). `drive_wheels` and `turn_in_place` take an optional `lease`, after which the motors stop unless
+    another wheel command came; without it or a duration, the wheels still run until stopped. `disconnect` and `stop`
+    stop the wheels and paths started by the client. Add `Client.state_age`.
+- `Client.go_to_pose` (audit #28) goes at most 300 mm and 20 s (new `timeout`), needs a fresh robot state without a
+    cliff, pick up or known edge in the way, and raises `InvalidOperation` or `Timeout` instead of waiting forever.
+- Animations (audit #28): a clip is limited to 30 s and to the animation keyframe packets, and a full queue raises
+    `NoSpace` instead of dropping frames. A clip that moves the wheels is refused without a fresh and safe robot state,
+    and is cancelled when the state stops being safe, the calling thread exits or playback takes too long.
+- MCP server (audit #28): `drive`, `turn` and `play_animation` with `wheels` are refused, or stopped (`stopped_by`
+    "stale state"), when the robot state is more than 0.5 s old. `stop` and `disconnect` also cancel the movements and
+    animations asked before them that have not started, the checks are made when a movement starts, and a wheel
+    animation also stops near a known edge. Limits that are not positive finite numbers are refused.
+- Table edges (audit #28): `TableMemory` and `CliffRetreat` fail safe on values that are not finite (no turn, no room to
+    drive or back up, and the retreat gives up).
+- Resources (audit #28): `prepare` refuses an APK or OBB whose SHA-256 differs from the reference 3.4.0 package unless
+    `allow_unverified` (`--allow-unverified`) is given, and checks and extracts a private copy of the input. The
+    certificate check is not a signature verification (docs/specs/resources.md).
+- Firmware update tool (audit #28): tools/pycozmo_update.py asks to type `yes` before updating, checks the size and the
+    header of the .safe file, and fails on a missing or unexpected confirmation of the robot. The signatures and
+    contents of the firmware are still not verified.
+- CI installs the `mcp` extra, so that the tests with the MCP SDK run there, and limits the build jobs to 20 minutes.
+- These safety and protocol changes were checked offline only, not on a robot.
 - Safety (audit #28, P0-1): `Brain` requests firmware cliff protection before starting, requests an immediate motor
     stop on cliff/pickup/fall and on shutdown, cancels the running behavior, prioritizes safety reactions and checks
     their current posture before activation. Built-in animation behaviors no longer play wheel tracks, including

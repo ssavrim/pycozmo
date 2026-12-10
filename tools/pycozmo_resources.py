@@ -63,7 +63,7 @@ def do_prepare(args: argparse.Namespace) -> int:
         manifest = resources.prepare(
             args.source, obb=args.obb, dest=root, force=args.force, include_firmware=args.include_firmware,
             allow_other_version=args.allow_other_version, allow_other_signer=args.allow_other_signer,
-            progress=progress_printer())
+            allow_unverified=args.allow_unverified, progress=progress_printer())
     except resources.ResourceError as e:
         print(f"ERROR: {e}")
         return 2
@@ -122,7 +122,9 @@ def parse_args() -> argparse.Namespace:
     prepare.add_argument("--allow-other-version", action="store_true",
                          help="accept a version other than 3.4.0 (1204)")
     prepare.add_argument("--allow-other-signer", action="store_true",
-                         help="accept an APK not signed by Anki")
+                         help="accept an APK without Anki's certificate (signatures are never verified)")
+    prepare.add_argument("--allow-unverified", action="store_true",
+                         help="accept an APK or OBB whose checksum differs from the reference 3.4.0 package")
     subparsers.add_parser("verify", help="check resources against their manifest")
     subparsers.add_parser("download", help="removed: use 'prepare'")
     subparsers.add_parser("remove", help="remove resources")
