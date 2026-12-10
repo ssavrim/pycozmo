@@ -18,8 +18,13 @@ Accepted inputs: an XAPK (APK and OBB in one archive), an APK with its OBB, or t
 OBB alone. The reference is version 3.4.0 (version code 1204).
 Specification: ``docs/specs/resources.md``.
 
-The signer check compares the APK signing certificate with Anki's. It detects a
-different application, not a tampered one: signatures are not verified.
+The APK and OBB must have the SHA-256 of the reference packages, unless unverified
+input is explicitly allowed. Each input file is first copied to a private temporary
+file, which is the only thing checked and extracted.
+
+The certificate check only looks for Anki's certificate in the APK. A certificate
+being present is not signature verification: signatures are not verified, and a
+tampered APK can carry the same certificate. It says nothing about the OBB.
 
 """
 
@@ -31,6 +36,7 @@ import os
 import pathlib
 import re
 import shutil
+import tempfile
 import zipfile
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
 
@@ -201,6 +207,32 @@ def _sha256_file(path: pathlib.Path, progress: Optional[ProgressCallback] = None
         return _sha256_stream(f, progress, stage, path.stat().st_size)
 
 
+def _snapshot(path: pathlib.Path, workdir: pathlib.Path, closers: List) -> Any:
+    """
+    Copy an input file to an anonymous temporary file.
+
+    What is checked and what is extracted must be the same bytes, even if ``path`` is replaced or
+    rewritten in the meantime.
+    """
+    try:
+        f = tempfile.TemporaryFile(dir=workdir)
+        closers.append(f)
+        with open(path, "rb") as source:
+            shutil.copyfileobj(source, f, 1 << 20)
+        f.seek(0)
+    except OSError as e:
+        raise ResourceError("Cannot copy {}: {}".format(path, e)) from e
+    return f
+
+
+def _sha256_snapshot(f: Any, progress: Optional[ProgressCallback] = None, stage: str = "") -> str:
+    size = f.seek(0, os.SEEK_END)
+    f.seek(0)
+    digest = _sha256_stream(f, progress, stage, size)
+    f.seek(0)
+    return digest
+
+
 def _sha256_member(z: zipfile.ZipFile, name: str, progress: Optional[ProgressCallback] = None,
                    stage: str = "") -> str:
     with z.open(name) as f:
@@ -218,9 +250,10 @@ def _kind(z: zipfile.ZipFile) -> str:
     return "unknown"
 
 
-def _open_zip(path: pathlib.Path) -> zipfile.ZipFile:
+def _open_zip(path: pathlib.Path, f: Any = None) -> zipfile.ZipFile:
+    """ Open an archive, reading from ``f`` when given. ``path`` then only names it in errors. """
     try:
-        return zipfile.ZipFile(path)
+        return zipfile.ZipFile(path if f is None else f)
     except (zipfile.BadZipFile, OSError) as e:
         raise ResourceError("{} is not a readable archive: {}".format(path, e)) from e
 
@@ -230,21 +263,34 @@ def _version_from_obb_name(name: str) -> Optional[int]:
     return int(m.group(1)) if m else None
 
 
-def _open_sources(source: pathlib.Path, obb: Optional[pathlib.Path],
+def _open_sources(source: pathlib.Path, obb: Optional[pathlib.Path], workdir: pathlib.Path,
                   progress: Optional[ProgressCallback]) -> _Source:
-    z = _open_zip(source)
+    closers = []    # type: List
+    try:
+        src = _read_sources(source, obb, workdir, closers, progress)
+    except BaseException:
+        for c in reversed(closers):
+            c.close()
+        raise
+    src.closers = closers
+    return src
+
+
+def _read_sources(source: pathlib.Path, obb: Optional[pathlib.Path], workdir: pathlib.Path, closers: List,
+                  progress: Optional[ProgressCallback]) -> _Source:
+    """ Open snapshots of the inputs. Everything to close is appended to ``closers``. """
+    f = _snapshot(source, workdir, closers)
+    z = _open_zip(source, f)
+    closers.append(z)
     kind = _kind(z)
     if kind == "xapk":
         if obb is not None:
-            z.close()
             raise ResourceError("An XAPK already contains the OBB; do not pass --obb.")
         try:
             manifest = json.loads(z.read("manifest.json"))
         except (ValueError, KeyError) as e:
-            z.close()
             raise ResourceError("Invalid XAPK manifest.json.") from e
         if manifest.get("package_name") != PACKAGE_NAME:
-            z.close()
             raise ResourceError("{} is not the Cozmo application ({}).".format(
                 source, manifest.get("package_name")))
         apk_name = next(n for n in z.namelist() if n.endswith(".apk"))
@@ -252,41 +298,39 @@ def _open_sources(source: pathlib.Path, obb: Optional[pathlib.Path],
         apk_sha = _sha256_member(z, apk_name, progress, "checksum APK")
         obb_sha = _sha256_member(z, obb_name, progress, "checksum OBB")
         apk_f = z.open(apk_name)
+        closers.append(apk_f)
         obb_f = z.open(obb_name)
+        closers.append(obb_f)
         version_code: int | None
         try:
             version_code = int(manifest.get("version_code"))
         except (TypeError, ValueError):
             version_code = _version_from_obb_name(obb_name)
-        src = _Source(obb=zipfile.ZipFile(obb_f), obb_sha256=obb_sha, obb_name=obb_name,
-                      apk=zipfile.ZipFile(apk_f), apk_sha256=apk_sha, version_code=version_code,
-                      version_name=manifest.get("version_name"))
-        src.closers = [z, apk_f, obb_f, src.apk, src.obb]
-        return src
+        apk_zip = zipfile.ZipFile(apk_f)
+        closers.append(apk_zip)
+        obb_zip = zipfile.ZipFile(obb_f)
+        closers.append(obb_zip)
+        return _Source(obb=obb_zip, obb_sha256=obb_sha, obb_name=obb_name, apk=apk_zip, apk_sha256=apk_sha,
+                       version_code=version_code, version_name=manifest.get("version_name"))
     if kind == "apk":
         if obb is None:
-            z.close()
             raise ResourceError("{} is an APK: the OBB file (main.1204.com.anki.cozmo.obb) is also "
                                 "required, pass it with --obb.".format(source))
-        apk_sha = _sha256_file(source, progress, "checksum APK")
-        o = _open_zip(obb)
+        apk_sha = _sha256_snapshot(f, progress, "checksum APK")
+        obb_f = _snapshot(obb, workdir, closers)
+        obb_sha = _sha256_snapshot(obb_f, progress, "checksum OBB")
+        o = _open_zip(obb, obb_f)
+        closers.append(o)
         if _kind(o) != "obb":
-            z.close()
-            o.close()
             raise ResourceError("{} is not a Cozmo OBB file.".format(obb))
-        src = _Source(obb=o, obb_sha256=_sha256_file(obb, progress, "checksum OBB"), obb_name=obb.name,
-                      apk=z, apk_sha256=apk_sha, version_code=_version_from_obb_name(obb.name))
-        src.closers = [z, o]
-        return src
+        return _Source(obb=o, obb_sha256=obb_sha, obb_name=obb.name, apk=z, apk_sha256=apk_sha,
+                       version_code=_version_from_obb_name(obb.name))
     if kind == "obb":
         if obb is not None:
-            z.close()
             raise ResourceError("{} is already an OBB file; do not pass --obb.".format(source))
-        src = _Source(obb=z, obb_sha256=_sha256_file(source, progress, "checksum OBB"), obb_name=source.name,
-                      version_code=_version_from_obb_name(source.name))
-        src.closers = [z]
-        return src
-    z.close()
+        # Hashing moves the position of the file; ZipFile seeks before every read.
+        return _Source(obb=z, obb_sha256=_sha256_snapshot(f, progress, "checksum OBB"), obb_name=source.name,
+                       version_code=_version_from_obb_name(source.name))
     raise ResourceError("{} is neither an XAPK, an APK nor an OBB of the Cozmo application.".format(source))
 
 
@@ -448,9 +492,31 @@ def _tool_version() -> str:
     return __version__
 
 
+def _prepare_marker_library(src: "_Source", tmp: pathlib.Path, warnings: List[str]) -> None:
+    """ Read the library of marker symbols from the engine library of the APK, when there is one. """
+    from . import markers
+    if src.apk is None:
+        warnings.append("The marker library was not prepared: it needs the APK.")
+        return
+    try:
+        engine = src.apk.read(markers.ENGINE_LIBRARY)
+    except KeyError:
+        warnings.append("The marker library was not prepared: {} is not in the APK.".format(markers.ENGINE_LIBRARY))
+        return
+    try:
+        library = markers.extract_marker_library(engine)
+    except ValueError as e:
+        warnings.append("The marker library was not prepared: {}".format(e))
+        return
+    filename = tmp / markers.LIBRARY_FILENAME
+    filename.parent.mkdir(parents=True, exist_ok=True)
+    library.save(str(filename))
+
+
 def prepare(source: PathLike, *, obb: Optional[PathLike] = None, dest: Optional[PathLike] = None,
             force: bool = False, include_firmware: bool = False, allow_other_version: bool = False,
-            allow_other_signer: bool = False, progress: Optional[ProgressCallback] = None) -> ResourceManifest:
+            allow_other_signer: bool = False, progress: Optional[ProgressCallback] = None,
+            allow_unverified: bool = False) -> ResourceManifest:
     """
     Extract the resources of a Cozmo application package supplied by the user.
 
@@ -460,8 +526,10 @@ def prepare(source: PathLike, *, obb: Optional[PathLike] = None, dest: Optional[
     :param force: replace resources that are already prepared.
     :param include_firmware: also extract the robot firmware images (read-only use).
     :param allow_other_version: accept a version other than 3.4.0 (1204).
-    :param allow_other_signer: accept an APK not signed with Anki's certificate.
+    :param allow_other_signer: accept an APK without Anki's certificate (signatures are never verified).
     :param progress: called with (stage, fraction between 0 and 1).
+    :param allow_unverified: accept an APK or OBB whose SHA-256 differs from the reference package.
+        Needed in addition to ``allow_other_version`` or ``allow_other_signer`` for such packages.
     :raises ResourceError: if the input is unsuitable or extraction fails.
     """
     source = pathlib.Path(source)
@@ -474,7 +542,9 @@ def prepare(source: PathLike, *, obb: Optional[PathLike] = None, dest: Optional[
             raise ResourceError("{} is not empty; use force to replace its content.".format(dest))
 
     warnings = []   # type: List[str]
-    src = _open_sources(source, obb_path, progress)
+    # The copies of the inputs go next to the destination, which has room for large files.
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    src = _open_sources(source, obb_path, dest.parent, progress)
     tmp = dest.parent / ".{}.tmp-{}".format(dest.name, os.getpid())
     try:
         # Version.
@@ -490,19 +560,26 @@ def prepare(source: PathLike, *, obb: Optional[PathLike] = None, dest: Optional[
                 raise ResourceError(msg)
             warnings.append(msg)
 
-        # Signer.
+        # Certificate (presence only, not signature verification).
         signer = None
         if src.apk is not None:
             signer = _apk_signer_sha256(src.apk)
             if signer != ANKI_SIGNER_SHA256:
-                msg = "The APK is not signed with Anki's certificate ({}).".format(signer or "none found")
+                msg = "The APK does not carry Anki's certificate ({}).".format(signer or "none found")
                 if not allow_other_signer:
                     raise ResourceError(msg)
                 warnings.append(msg)
-            if src.apk_sha256 != REFERENCE_APK_SHA256:
-                warnings.append("The APK differs from the reference 3.4.0 package.")
+
+        # Checksums.
+        mismatches = []
+        if src.apk is not None and src.apk_sha256 != REFERENCE_APK_SHA256:
+            mismatches.append("The APK differs from the reference 3.4.0 package.")
         if src.obb_sha256 != REFERENCE_OBB_SHA256:
-            warnings.append("The OBB differs from the reference 3.4.0 package.")
+            mismatches.append("The OBB differs from the reference 3.4.0 package.")
+        if mismatches and not allow_unverified:
+            raise ResourceError(" ".join(mismatches) + " Its content cannot be trusted; "
+                                "allow unverified packages to use it anyway.")
+        warnings.extend(mismatches)
 
         # Extraction to a temporary directory.
         if tmp.exists():
@@ -516,6 +593,8 @@ def prepare(source: PathLike, *, obb: Optional[PathLike] = None, dest: Optional[
             with _open_zip(audio_zip) as az:
                 _extract(az, az.infolist(), tmp / _AUDIO_DIR, "", budget, progress, "extract sound")
             audio_zip.unlink()
+
+        _prepare_marker_library(src, tmp, warnings)
 
         missing = [r for r in _REQUIRED if not (tmp / r).exists()]
         if missing:
@@ -547,7 +626,6 @@ def prepare(source: PathLike, *, obb: Optional[PathLike] = None, dest: Optional[
         (tmp / MANIFEST_NAME).write_text(manifest.to_json(), encoding="utf-8")
 
         # Replace the destination.
-        dest.parent.mkdir(parents=True, exist_ok=True)
         old = None
         if dest.exists():
             old = dest.parent / ".{}.old-{}".format(dest.name, os.getpid())
@@ -567,6 +645,9 @@ def prepare(source: PathLike, *, obb: Optional[PathLike] = None, dest: Optional[
 def verify(root: Optional[PathLike] = None) -> List[str]:
     """
     Check prepared resources against their manifest.
+
+    This detects later changes of the files, not an untrusted origin: the manifest is not
+    authenticated, and the reference checksums and certificate are not checked again.
 
     :return: a list of problems, empty if the resources match the manifest.
     """

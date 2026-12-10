@@ -143,6 +143,9 @@ Tools
 - [pycozmo_update.py](tools/pycozmo_update.py) - a tool for over-the-air (OTA) updates of Cozmo's firmware.
 - [pycozmo_protocol_generator.py](tools/pycozmo_protocol_generator.py) - a tool for generating Cozmo protocol encoder
     code.
+- [pycozmo_mcp.py](tools/pycozmo_mcp.py) - an [MCP](https://modelcontextprotocol.io/) server that lets an AI assistant look
+    through Cozmo's camera, move it in short bounded steps, light it and make it talk
+    ([specification](docs/specs/mcp-server.md); `pip install pycozmo[mcp]`).
 
 **Note**: PyCozmo and `pycozmo_protocol_generator.py` in particular could be used as a base for creating a Cozmo protocol
 encoder code generator for languages other than Python (C/C++, Java, etc.).
@@ -282,6 +285,10 @@ pycozmo_resources.py prepare cozmo-3.4.0.xapk      # or: prepare app.apk --obb m
 pycozmo_resources.py verify
 ```
 
+The files are not downloaded by PyCozmo. If you do not have them, `docs/specs/resources.md` explains how to get them
+without a phone, for example from an Android emulator on your computer. The APK is needed for the recognition of
+the markers (`pycozmo.markers`); an OBB alone is enough for the other resources.
+
 Resources go to `~/.pycozmo/assets` (or `$PYCOZMO_DIR/assets`, or `--dest`), with
 a `resources-manifest.json` that records the version, the checksums of the
 package and of the extracted files. The tool checks the version and Anki's
@@ -335,6 +342,12 @@ such as faces, cube taps and low battery. It returns suggested actions and never
 commands motors. Applications must provide fresh observations, implement each
 action, stop on `halt`, and enforce movement safety themselves; this is a policy
 building block, not a complete autonomous controller.
+
+`Brain` and its freeplay use built-in animation behaviors without wheel tracks.
+They request stops on reported cliff, pickup and fall events, and expire behaviors
+after 20 seconds while the heartbeat runs. See the [Brain safety policy](docs/specs/reaction-triggers.md#brain-safety-policy)
+for the contract and limits. These changes have offline tests only; they do not
+establish safe autonomous operation on a table or guarantee stop delivery.
 
 For local face and motion detection and face recognition, OpenCV with its contrib
 modules (`opencv-contrib-python-headless`) is a dependency of the package.

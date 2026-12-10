@@ -7,6 +7,132 @@ Unreleased
     to the robot from pcap captures, cut it into utterances and write a speech dataset in LJSpeech format
     (docs/tts_dataset.md). Add pycozmo.audio.u_law_decoding() and cozmo_to_pcm(), the inverse of the
     robot audio encoding.
+- Transport (audit #28): `StopAllMotors` has a reserved slot in the send window, goes before unsent commands and
+    discards the queued motion and path commands; unacknowledged packets are resent even when no acknowledgement was
+    ever received, and frames of a split batch carry the sequence number of their own last packet. An acknowledgement is
+    not proof that the motors stopped (docs/architecture.md).
+- Transport (audit #28): send errors are logged instead of silently ignored, and a packet that cannot be serialized is
+    dropped instead of blocking the ones after it. A client ignores frames outside of a session, engine-only frame types
+    and acknowledgements of packets never sent; packets of a closed session are not dispatched. A packet cannot be read
+    past its declared length, malformed frames raise `ValueError` instead of failing an assertion, and a packet that
+    cannot be decoded is not acknowledged, so that it is sent again. The protocol still has no authentication.
+- `Client` motion (audit #28): values that are not finite raise `ValueError`, and speeds, accelerations, head angle,
+    lift height and durations are limited (a `drive_wheels` duration to 10 s; the motors are also stopped when the wait
+    is interrupted). `drive_wheels` and `turn_in_place` take an optional `lease`, after which the motors stop unless
+    another wheel command came; without it or a duration, the wheels still run until stopped. `disconnect` and `stop`
+    stop the wheels and paths started by the client. Add `Client.state_age`.
+- `Client.go_to_pose` (audit #28) goes at most 300 mm and 20 s (new `timeout`), needs a fresh robot state without a
+    cliff, pick up or known edge in the way, and raises `InvalidOperation` or `Timeout` instead of waiting forever.
+- Animations (audit #28): a clip is limited to 30 s and to the animation keyframe packets, and a full queue raises
+    `NoSpace` instead of dropping frames. A clip that moves the wheels is refused without a fresh and safe robot state,
+    and is cancelled when the state stops being safe, the calling thread exits or playback takes too long.
+- MCP server (audit #28): `drive`, `turn` and `play_animation` with `wheels` are refused, or stopped (`stopped_by`
+    "stale state"), when the robot state is more than 0.5 s old. `stop` and `disconnect` also cancel the movements and
+    animations asked before them that have not started, the checks are made when a movement starts, and a wheel
+    animation also stops near a known edge. Limits that are not positive finite numbers are refused.
+- Table edges (audit #28): `TableMemory` and `CliffRetreat` fail safe on values that are not finite (no turn, no room to
+    drive or back up, and the retreat gives up).
+- Resources (audit #28): `prepare` refuses an APK or OBB whose SHA-256 differs from the reference 3.4.0 package unless
+    `allow_unverified` (`--allow-unverified`) is given, and checks and extracts a private copy of the input. The
+    certificate check is not a signature verification (docs/specs/resources.md).
+- Firmware update tool (audit #28): tools/pycozmo_update.py asks to type `yes` before updating, checks the size and the
+    header of the .safe file, and fails on a missing or unexpected confirmation of the robot. The signatures and
+    contents of the firmware are still not verified.
+- CI installs the `mcp` extra, so that the tests with the MCP SDK run there, and limits the build jobs to 20 minutes.
+- These safety and protocol changes were checked offline only, not on a robot.
+- Safety (audit #28, P0-1): `Brain` requests firmware cliff protection before starting, requests an immediate motor
+    stop on cliff/pickup/fall and on shutdown, cancels the running behavior, prioritizes safety reactions and checks
+    their current posture before activation. Built-in animation behaviors no longer play wheel tracks, including
+    in freeplay. Missing animation groups finish immediately; the heartbeat stops behaviors after 20 seconds.
+    Verified offline only; stop delivery and physical safety remain unverified (docs/specs/reaction-triggers.md).
+- Validation tool (audit #28, P1-8): closed stdin refuses confirmation; `--no-motion` uses an explicit allowlist of
+    reviewed wheel-free tests, skipping wheel tests, Brain tests and unreviewed additions. Head/lift tests remain
+    available under this option.
+- Sound: `AnimationController` holds a frame of sound while more than 6000 bytes wait on the robot
+    (`AnimationController.BUFFER_BYTES`). Spoken sentences still lost parts when the reports of the robot arrived late,
+    as its buffer discards what does not fit.
+- Sound: `AnimationController` keeps a lead of 7 frames instead of 14. A robot discarded most of a spoken sentence when
+    more frames of sound were queued.
+- MCP server: `turn` uses the angular speed command of the robot (`Client.turn_in_place`) and stops at the heading
+    asked, with `turned_deg` in the answer. Wheel speeds computed from the width of the robot turned it by 38 of 90
+    degrees. `camera_image` and `find_markers` wait 2 s after the camera starts, whose first images are distorted
+    (`Client.camera_settle_remaining`).
+- The backpack lights of the animation clips are lit: their components are fractions of the full intensity, which were
+    truncated to integers (`anim_encoder.AnimLight` now holds floats).
+- Orientation: an inverted robot is reported `UPSIDE_DOWN` and no longer `ON_FACE`, and without the pitch a robot with
+    its nose down is `ON_FACE` and no longer `ON_BACK`.
+- MCP server: `play_animation` drives the wheels only with `wheels` true (by default its body motion and turn-to-heading
+    keyframes are left out; with `wheels`, the checks of a drive apply and a pick up or a cliff stops it), and refuses
+    an unknown group, or a group that cannot play now, at once instead of waiting 20 s; `stop` also cancels the animation
+    and ends a drive, a turn or an animation in progress (`stopped_by` "stop"); a drive or a turn longer than the time
+    limit reports the distance or angle actually allowed (`limited_by` "time"). The `mcp` extra now requires the SDK 2.x,
+    which serves `stop` while another tool runs.
+- `Client.play_anim_group` takes `allowed_types` like `play_anim`, and returns the name of the clip that plays (None
+    when none plays).
+- The MCP server uses the memory of the table edges (pycozmo.edges): it backs up only onto floor that the robot has driven
+    over, drives forward only until a known edge, turns on the spot only clear of a known edge, and stops a backward move when
+    the floor runs out (`--no-edge-guard` turns it off). `status` reports `known_edges` and `backup_room_mm`.
+- The validation tool (tools/pycozmo_validate.py) writes on the screen of the robot what the operator has to do or to watch
+    (lift me, wake a cube, table edge, hand under me...), with the head raised so that it can be read.
+- Add an MCP server (pycozmo.mcp_server, tools/pycozmo_mcp.py, docs/specs/mcp-server.md; `pip install pycozmo[mcp]`) that
+    lets an AI assistant connect to the robot, read its state, move the head and lift, drive and turn in short bounded steps
+    that stop on a pick up or a cliff, light the backpack and the cubes, speak, play animations and get a camera image.
+- Add pycozmo.edges (docs/specs/edges.md), ported from Cozmonaute: TableMemory remembers the drops that the cliff sensor saw
+    and the floor that the robot stood on (observe, backup_room, can_turn, clear_ahead), and CliffRetreat is the reflex that
+    backs off and turns away from a drop.
+- Integrate the cube light animations and the markers in Brain: a cube that connects plays the animation `Connected`
+    (`CubeLightManager`, `Brain.play_cube_animation`); with `Brain(cli, markers=True)`, a thread (`MarkerWatcher`) looks for
+    markers in the camera images and a cube or the charger that appears posts `ObjectPositionUpdated`; a cube that moves
+    posts `CubeMoved`. The detector no longer emits warnings on a collapsed frame.
+- Declare the 13 remaining messages of the original application, which have arrays or strings (WriteBodyStorage,
+    PrintText, DataDump, TimeProfileStat, IMUDataChunk, DefaultCameraParams, CrashReport, FWVersionInfo...), read from the
+    unpacking functions of the original: a length on 1 byte for arrays and strings. All the messages of the original are now declared except FlashObjectIDs, which
+    had no visible effect on a cube.
+- Name the fields of the messages from the C# code of the application (CliffEvent, PowerState, IMURawDataChunk...), and
+    of TurnInPlace (num_half_revolutions), AppendPathSegPointTurn (use_shortest_direction), SetOrigin (timestamp,
+    pose_angle_rad), HardwareInfo (hw_version, one uint16 instead of two uint8) and FirmwareSignature (robot_id). The
+    keywords unknown* of these fields no longer exist; the wire format is the same. IMUDataChunk and IMUTemperature hold
+    floats.
+- Declare 51 messages of the original application that PyCozmo did not (docs/specs/protocol-gaps.md): commands of the
+    robot (TurnInPlaceAtAngularSpeed, IMURequest, SetCliffDetectThreshold, EnableMotorPower, EnableBraceWhenFalling,
+    the factory and test ones...) and messages from the robot (IMURawDataChunk, CliffEvent, MotorAutoEnabled,
+    RobotStopped...), with the layout of the original; the fields are named only where the name of the message says
+    what they are. A packet with one of these numbers is now decoded instead of being an UnknownCommand. The messages
+    of the group factory must not be sent. Add a reference of the numbers, names and sizes with a test.
+- Add pycozmo.markers (docs/specs/markers.md): recognize the markers of Cozmo (faces of the cubes, charger, custom
+    object markers) in an image, with MarkerDetector, and estimate_marker_pose (sizes of the cube and charger markers
+    included); tools/pycozmo_markers_eval.py measures it on synthetic images. The library of symbols is read from the
+    engine library of the APK by pycozmo_resources.py prepare (3.4.0 only; a warning when it is not available) and kept
+    in the resources of the user as cozmo_resources/config/engine/vision/markers.npz.
+- Add the SetCubeGamma command (0x0c) and send it from Client.set_cube_lights before the first lights of a cube, and
+    again after the cube connects again, as the original application does (without it white shows as yellow and
+    red). New parameter gamma (default CUBE_GAMMA, None to not send it).
+- Client.set_all_backpack_lights turns the left and right backpack LEDs off for white and grey: they are red only and
+    showed red next to a white line. Add lights.is_white_shade and lights.side_light. Other colors are unchanged.
+- Use the needs, the mood, the reaction triggers and the behavior selection in Brain: it updates the needs, runs the
+    reaction that ReactionTriggerManager fires (Frustration now picks the minor or the major reaction from the
+    Confident emotion), lets a reaction interrupt the running behavior, and, with Brain(cli, freeplay=True), chooses
+    the next behavior of the freeplay when nothing runs. Brain.reaction_trigger_beahvior_map is replaced by
+    Brain.reaction_manager. Add select_reaction_trigger.
+- Add pycozmo.cube_lights (docs/specs/cube-light-patterns.md): read the cube light animations and the cube animation
+    triggers of the prepared resources, convert a pattern to the four LightState of a cube and its rotation period,
+    and play an animation with CubeLightPlayer (durations, resume of the previous animation, canBeOverridden). The
+    color and frame conversions are in pycozmo.lights (encode_color, white_balance, ms_to_frames, make_light_state,
+    Color.to_int16). Breaking: Color.to_int16 now encodes as the original application does (channels divided by 8, bit
+    15 set when the alpha is not 0, which is the case of the colors made from an RGB value), so a few values differ by
+    one step from before; Color.to_int16(balance=True) adds the white balance of the cube lights, which the backpack
+    lights do not use.
+- Decide which reaction triggers fire (docs/specs/reaction-triggers.md): ReactionTriggerManager, with the
+    parameters of FistBump and Frustration read by ReactionTrigger, and load_reaction_triggers, which keeps the
+    entries that share a trigger (load_reaction_trigger_behavior_map keeps the last one). SelectionContext gains the
+    state that the triggers need. The decision starts no behavior.
+- Choose the next behavior (docs/specs/behavior-selection.md): Activity.choose() and the new StrictPriorityActivity
+    choose among the sub-activities and the behaviors with their strategies (ActivityStrategy), from a
+    SelectionContext; the choice starts no behavior. BehaviorChooser follows the specification: the repetition penalty
+    is evaluated at the time since the behavior stopped (it was a count), with the penalty of a running behavior,
+    the random value and the bonus of the behavior that runs; apply_repetition_penalty() now means "the behavior
+    stopped". Breaking: BehaviorChooser loses behavior_scores, behavior_names, behavior_repetitions, total_score and
+    repetition_penalties. Add behavior.BehaviorConfig and behavior.load_behavior_configs.
 - Add pycozmo.needs.NeedsModel (repair, energy and play levels with decay by band, modifiers, brackets,
     fullness cooldown, actions and broken parts) and pycozmo.emotions.Mood, driven by the needs and mood
     configuration of the prepared resources (docs/specs/needs.md, docs/specs/mood.md).

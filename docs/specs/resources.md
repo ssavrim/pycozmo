@@ -25,15 +25,63 @@ Reference version: **3.4.0, version code 1204**, package `com.anki.cozmo`.
 | OBB `main.1204.com.anki.cozmo.obb` SHA-256 | `0f86f75fa139bf492558f37a29073b7992f11834256ff636861f5ed184c6caef` |
 | APK signing certificate SHA-256 | `2f2e06275f965972119e72ffd4ac0a11f02a54cb28f21981a87c9499f535535a` |
 
+## Obtaining the files
+
+PyCozmo does not download the application, from a mirror or from anywhere else, and no official direct download of the
+version 3.4.0 files is known: the user supplies a copy of the package. This is on
+purpose: a file from an unknown site cannot be trusted, and the right to distribute the application is not PyCozmo's.
+
+What the tool needs:
+
+| Goal | Files |
+| --- | --- |
+| Animations, configuration, sound banks | the OBB `main.1204.com.anki.cozmo.obb` (alone, or in an XAPK, or with the APK) |
+| Marker recognition (`pycozmo.markers`) | the APK, which holds the engine library; an OBB alone does not |
+
+Ways to get them, none of which needs a phone on the user's desk:
+
+- **A package that the user already has**: an XAPK, or an APK and its OBB, kept from an earlier install or a backup of a
+  device.
+- **An Android emulator on the computer** with the Play Store (the emulator of Android Studio with a "Google Play" image,
+  or Waydroid on Linux). Install the application of the package `com.anki.cozmo`, start it once so that the store downloads
+  its expansion file, then copy the files out with `adb` (the emulator is an `adb` device):
+
+  ```bash
+  adb shell pm path com.anki.cozmo                                  # the path of the APK, base.apk
+  adb pull <path of the APK> cozmo-3.4.0.apk
+  adb pull /sdcard/Android/obb/com.anki.cozmo/main.1204.com.anki.cozmo.obb
+  pycozmo_resources.py prepare cozmo-3.4.0.apk --obb main.1204.com.anki.cozmo.obb
+  ```
+
+  On recent versions of Android the folder `Android/obb` may not be readable by `adb pull`; copying it out with a file
+  manager of the emulator, or enabling the access to the files of the application, then works.
+
+- The package of the Digital Dream Labs application (`com.digitaldreamlabs.cozmo2`) is another application: its files are
+  not those of the reference version, and `prepare` refuses another version unless `--allow-other-version` is given.
+
+`prepare` checks what it is given (version, signing certificate of Anki, checksums of the APK and of the OBB, see below): a
+wrong or altered file is refused or reported, wherever it came from.
+
 ## Checks
+
+Each input file is first copied to an anonymous temporary file next to the destination; checks and
+extraction read only that copy, so replacing or rewriting the input during preparation has no
+effect on what is extracted. This needs free space for the copy in addition to the resources.
 
 1. **Version**: from `manifest.json` (XAPK) or the OBB name `main.<code>.com.anki.cozmo.obb`.
    Another or unknown version is refused unless explicitly allowed (warning in the manifest).
-2. **Package**: an XAPK of another package is refused.
-3. **Signer**: SHA-256 of the first certificate of `META-INF/*.RSA|DSA|EC` (PKCS#7) compared with
-   the reference; mismatch refused unless allowed. Signatures are not verified: this check
-   identifies the publisher, it does not detect tampering. An OBB alone has no signer.
-4. **Checksums**: APK and OBB compared with the reference; a difference is a warning.
+   Both sources are claims of the input itself.
+2. **Package**: an XAPK whose `manifest.json` names another package is refused. The Android
+   manifest of the APK is not read.
+3. **Certificate**: SHA-256 of the first certificate of `META-INF/*.RSA|DSA|EC` (PKCS#7) compared
+   with the reference; mismatch refused unless allowed. **This is not signature verification**:
+   it only shows that a certificate is present. Anki's certificate is public, so a tampered APK
+   can carry it. An OBB has no certificate.
+4. **Checksums**: SHA-256 of the APK (when there is one) and of the OBB compared with the
+   reference; a difference is refused unless unverified packages are explicitly allowed
+   (`allow_unverified`, `--allow-unverified`; warning in the manifest). This is the only check
+   of the content. Another version or a re-signed APK has other checksums, so it needs this
+   option too.
 5. **Safe extraction**: members with an absolute path, a backslash, a drive letter or a `..`
    component, and links, are refused; at most 1 GiB is extracted; a member larger than
    declared is refused.
@@ -80,10 +128,12 @@ SHA-256, signer SHA-256, preparation time (UTC, ISO 8601), PyCozmo version, cont
 `cozmo_resources/` in sorted order): `<relative path>\0<SHA-256 of the file>\n`.
 
 `verify` reports: missing manifest or required files, counts different from the manifest, and,
-if those match, a different `tree_sha256`.
+if those match, a different `tree_sha256`. It detects later changes of the files only: the
+manifest is not authenticated, and the reference checksums and certificate are not checked again.
+Resources prepared with unverified packages (see the manifest warnings) are untrusted data.
 
 ## Command line
 
 `pycozmo_resources.py [--dest DIR] status | prepare SOURCE [--obb FILE] [--force]
-[--include-firmware] [--allow-other-version] [--allow-other-signer] | verify | remove`.
+[--include-firmware] [--allow-other-version] [--allow-other-signer] [--allow-unverified] | verify | remove`.
 `download` only explains how to use `prepare`.
