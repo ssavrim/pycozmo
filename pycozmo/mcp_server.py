@@ -6,7 +6,8 @@ The tools are plain methods of ``RobotController``, which can be used and tested
 exposes them through the SDK (``pip install pycozmo[mcp]``) and ``main`` runs the server on the standard input and
 output of the process: nothing listens on the network.
 
-The robot moves only in short, bounded steps and is stopped as soon as it is picked up or detects a cliff.
+The robot moves only in short, bounded steps and is stopped as soon as it is picked up, detects a cliff or stops
+reporting its state.
 
 """
 
@@ -18,7 +19,7 @@ import math
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any
 
 from . import anim_encoder
@@ -60,6 +61,13 @@ class Limits:
     #: Longest time that the wheels run in one call, in seconds.
     max_seconds: float = 6.0
 
+    def __post_init__(self) -> None:
+        # A NaN limit would make every comparison with it false, and so bound nothing.
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if not (math.isfinite(value) and value > 0):
+                raise ValueError("{} must be a positive finite number, not {!r}.".format(field.name, value))
+
 
 COLORS = {
     "off": lights.off_light,
@@ -74,6 +82,8 @@ CUBE_TYPES = frozenset((protocol_encoder.ObjectType.Block_LIGHTCUBE1, protocol_e
                         protocol_encoder.ObjectType.Block_LIGHTCUBE3))
 #: Poll interval of a movement, in seconds: how fast a pick up or a cliff stops it.
 POLL_INTERVAL = 0.05
+#: Oldest robot state, in seconds, on which the wheels may start or keep running.
+MAX_STATE_AGE = 0.5
 #: Seconds between two looks at the heading during a turn: about the period of the robot state.
 TURN_POLL_INTERVAL = 0.02
 #: Degrees that the robot still turns after the stop of a turn, measured at 60 degrees per second.
@@ -122,8 +132,11 @@ class RobotController:
         self._cli: Any = None
         self._lock = threading.RLock()
         self._cube_players: dict[int, Any] = {}
-        # Set by stop: a movement or an animation in progress ends at its next poll.
-        self._stop_requested = threading.Event()
+        # Counts the calls of stop. A movement or an animation notes it when it is called, and does not start, or ends
+        # at its next poll, once it has changed. It is never reset, so that no stop can be erased.
+        self._stops = 0
+        # Held while stop stops the wheels and while a movement starts them, so that one comes wholly before the other.
+        self._stop_lock = threading.RLock()
 
     # Connection
 
@@ -147,6 +160,9 @@ class RobotController:
 
     def disconnect(self) -> dict[str, Any]:
         """ Stop the robot and disconnect. """
+        # A movement holds the lock until it ends: end it, and those that wait for it.
+        with self._stop_lock:
+            self._stops += 1
         with self._lock:
             if self._cli is not None:
                 try:
@@ -208,12 +224,14 @@ class RobotController:
         Stop the wheels, the head, the lift and the animation at once.
 
         A drive, a turn or an animation in progress ends at its next poll with ``stopped_by`` "stop" (the SDK runs each
-        tool in a thread of its own, so stop is served while they run).
+        tool in a thread of its own, so stop is served while they run). One that was called before this stop and has
+        not started yet does not start.
         """
         cli = self.client
-        self._stop_requested.set()
         try:
-            cli.stop_all_motors()
+            with self._stop_lock:
+                self._stops += 1
+                cli.stop_all_motors()
         finally:
             cli.cancel_anim()
         return {"stopped": True}
@@ -236,29 +254,32 @@ class RobotController:
         """
         Drive straight, forward (positive) or backward (negative), for at most ``max_drive_mm``.
 
-        It stops by itself, and at once when the robot is picked up or detects a cliff.
+        It stops by itself, and at once when the robot is picked up, detects a cliff or stops reporting its state.
         """
+        stops = self._stops
         distance = _finite(distance_mm, "distance_mm")
         speed = self.limits.default_speed_mmps if speed_mmps is None else _finite(speed_mmps, "speed_mmps")
         speed = min(abs(speed), self.limits.max_speed_mmps)
         if speed <= 0.0:
             raise ToolError("The speed must not be 0.")
         distance = min(max(distance, -self.limits.max_drive_mm), self.limits.max_drive_mm)
-        self._check_can_drive(backing=distance < 0)
-        result: dict[str, Any] = {}
-        # The wheels run max_seconds at most: the distance is what they cover in that time.
-        reach = speed * self.limits.max_seconds
-        if abs(distance) > reach:
-            distance = math.copysign(reach, distance)
-            result["limited_by"] = "time"
-        if self.edge_guard and distance != 0.0:
-            distance, limited_by = self._limit_by_edges(distance)
-            if limited_by:
-                result["limited_by"] = limited_by
-        seconds = abs(distance) / speed
-        sign = 1.0 if distance >= 0 else -1.0
-        result.update(distance_mm=distance, speed_mmps=speed)
-        return self._run_wheels(sign * speed, sign * speed, seconds, result)
+        # The checks and the limits are those of the moment the robot starts: after any movement that holds the lock.
+        with self._lock:
+            self._check_can_drive(backing=distance < 0)
+            result: dict[str, Any] = {}
+            # The wheels run max_seconds at most: the distance is what they cover in that time.
+            reach = speed * self.limits.max_seconds
+            if abs(distance) > reach:
+                distance = math.copysign(reach, distance)
+                result["limited_by"] = "time"
+            if self.edge_guard and distance != 0.0:
+                distance, limited_by = self._limit_by_edges(distance)
+                if limited_by:
+                    result["limited_by"] = limited_by
+            seconds = abs(distance) / speed
+            sign = 1.0 if distance >= 0 else -1.0
+            result.update(distance_mm=distance, speed_mmps=speed)
+            return self._run_wheels(sign * speed, sign * speed, seconds, result, stops)
 
     def _limit_by_edges(self, distance: float) -> tuple[float, str | None]:
         """ The distance that the memory of the edges allows (and why it is shorter); refused when it is too short. """
@@ -281,14 +302,19 @@ class RobotController:
         Turn on the spot by an angle in degrees: positive is counterclockwise (to the left).
 
         It stops by itself, once the heading of the robot has changed by the angle, and at once when the robot is picked
-        up or detects a cliff. ``turned_deg`` is the change of heading that the robot measured.
+        up, detects a cliff or stops reporting its state. ``turned_deg`` is the change of heading that the robot
+        measured.
         """
+        stops = self._stops
         angle = min(max(_finite(angle_deg, "angle_deg"), -self.limits.max_turn_deg), self.limits.max_turn_deg)
+        with self._lock:
+            return self._turn(angle, stops)
+
+    def _turn(self, angle: float, stops: int) -> dict[str, Any]:
+        """ ``turn``, with the lock held. """
         self._check_can_drive()
-        if self.edge_guard and angle != 0.0:
-            x, y, _, origin = self._pose()
-            if not self.memory.can_turn(x, y, origin, self._clock()):
-                raise ToolError("A known edge is too close to turn on the spot: back up first (onto known floor).")
+        if self.edge_guard and angle != 0.0 and not self._clear_to_turn():
+            raise ToolError("A known edge is too close to turn on the spot: back up first (onto known floor).")
         result: dict[str, Any] = {}
         reach = self.limits.turn_speed_dps * self.limits.max_seconds
         if abs(angle) > reach:
@@ -316,7 +342,7 @@ class RobotController:
 
         cli = self.client
         result = self._move(
-            lambda: cli.turn_in_place(util.Angle(degrees=sign * speed)), seconds, result, reached=reached)
+            lambda: cli.turn_in_place(util.Angle(degrees=sign * speed)), seconds, result, stops, reached=reached)
         # Let the robot come to rest, then report how far it has turned.
         self._sleep(TURN_REST_SECONDS)
         measure()
@@ -325,7 +351,7 @@ class RobotController:
 
     def _check_can_drive(self, backing: bool = False) -> None:
         """
-        Refuse to move when the wheels are disabled, the robot is picked up or it is at a cliff.
+        Refuse to move when the wheels are disabled, the state of the robot is stale, it is picked up or at a cliff.
 
         With the edge guard, a robot at a cliff may back up (``backing``): that is how it leaves the edge, within the
         floor that it has driven over, which ``_limit_by_edges`` checks.
@@ -333,6 +359,9 @@ class RobotController:
         if not self.allow_drive:
             raise ToolError("The wheels are disabled (the server was started without driving).")
         cli = self.client
+        if self._state_is_stale():
+            raise ToolError("The state of the robot is stale or was never received: it does not move. "
+                            "Check the connection (disconnect, then connect).")
         flags = cli.robot_status
         if cli.robot_picked_up or flags & robot.RobotStatusFlag.IS_PICKED_UP:
             raise ToolError("The robot is picked up: put it on the floor first.")
@@ -340,39 +369,58 @@ class RobotController:
             raise ToolError("A cliff is detected: the robot does not move"
                             + (" (it can only back up)." if self.edge_guard else "."))
 
+    def _state_is_stale(self) -> bool:
+        """ Whether the flags and the pose are too old to decide on (also before the first state). """
+        # Written so that an age that is not a number counts as stale.
+        return not self.client.state_age() <= MAX_STATE_AGE
+
+    def _clear_to_turn(self) -> bool:
+        """ Whether every known edge is out of reach of the body. """
+        x, y, _, origin = self._pose()
+        return self.memory.can_turn(x, y, origin, self._clock())
+
     def _floor_behind(self) -> bool:
         """ Whether the robot can still back up a little: the same rule as ``_limit_by_edges``. """
         x, y, heading, origin = self._pose()
         room = self.memory.backup_room(x, y, heading, origin, limit_mm=15.0, lateral_tolerance_mm=BACKUP_TOLERANCE_MM)
         return room >= MIN_STEP_MM
 
-    def _run_wheels(self, left: float, right: float, seconds: float, result: dict[str, Any]) -> dict[str, Any]:
+    def _run_wheels(
+            self, left: float, right: float, seconds: float, result: dict[str, Any], stops: int) -> dict[str, Any]:
         cli = self.client
-        return self._move(lambda: cli.drive_wheels(left, right), seconds, result, backing=left < 0 and right < 0)
+        return self._move(
+            lambda: cli.drive_wheels(left, right), seconds, result, stops, backing=left < 0 and right < 0)
 
-    def _move(self, start: Callable[[], None], seconds: float, result: dict[str, Any], backing: bool = False,
-              reached: Callable[[], bool] | None = None) -> dict[str, Any]:
+    def _move(self, start: Callable[[], None], seconds: float, result: dict[str, Any], stops: int,
+              backing: bool = False, reached: Callable[[], bool] | None = None) -> dict[str, Any]:
         """
-        Start the wheels and stop them after ``seconds``, or sooner on a stop, a pick up, a cliff or the end of the
-        floor. With ``reached``, the movement ends when it returns True, and is stopped by "time" if it never does.
+        Start the wheels and stop them after ``seconds``, or sooner on a stop, a stale state, a pick up, a cliff or the
+        end of the floor. With ``reached``, the movement ends when it returns True, and is stopped by "time" if it never
+        does. ``stops`` is the count of stops when the movement was asked: after another one, the wheels do not start.
         """
-        self._check_can_drive(backing=backing)
-        cli = self.client
-        seconds = min(seconds, self.limits.max_seconds)
         with self._lock:
+            self._check_can_drive(backing=backing)
+            cli = self.client
+            seconds = min(seconds, self.limits.max_seconds)
             stopped_by = None
             done = False
-            self._stop_requested.clear()
-            start()
-            begin = self._clock()
-            deadline = begin + seconds
             try:
-                while self._clock() < deadline:
+                with self._stop_lock:
+                    if self._stops != stops:
+                        stopped_by = "stop"
+                        seconds = 0.0
+                    else:
+                        start()
+                begin = self._clock()
+                deadline = begin + seconds
+                while stopped_by is None and self._clock() < deadline:
                     self._sleep(POLL_INTERVAL if reached is None else TURN_POLL_INTERVAL)
                     flags = cli.robot_status
                     done = reached is not None and reached()
-                    if self._stop_requested.is_set():
+                    if self._stops != stops:
                         stopped_by = "stop"
+                    elif self._state_is_stale():
+                        stopped_by = "stale state"
                     elif cli.robot_picked_up or flags & robot.RobotStatusFlag.IS_PICKED_UP:
                         stopped_by = "picked up"
                     elif flags & robot.RobotStatusFlag.CLIFF_DETECTED and not (backing and self.edge_guard):
@@ -380,9 +428,10 @@ class RobotController:
                         stopped_by = "cliff"
                     elif self.edge_guard and backing and not self._floor_behind():
                         stopped_by = "unknown floor"
-                    if stopped_by or done:
+                    if done:
                         break
             finally:
+                # Also when start fails: part of the command may have reached the robot.
                 cli.stop_all_motors()
         if reached is not None:
             seconds = self._clock() - begin
@@ -428,9 +477,11 @@ class RobotController:
         Play an animation group (see list_animations) and return when it is over, after 20 seconds, or on stop.
 
         By default the animation does not drive the wheels: its body motions are left out (``ANIMATION_TYPES``). With
-        ``wheels``, they play, under the checks of a drive: refused when the wheels are disabled, the robot is picked
-        up, at a cliff or, with the edge guard, near a known edge; stopped at once by a pick up, a cliff or stop.
+        ``wheels``, they play, under the checks of a drive: refused when the wheels are disabled, the state of the robot
+        is stale, it is picked up, at a cliff or, with the edge guard, near a known edge; stopped at once by a stale
+        state, a pick up, a cliff, a known edge within reach or stop.
         """
+        stops = self._stops
         cli = self.client
         name = str(name)
         if not isinstance(wheels, bool):
@@ -449,41 +500,60 @@ class RobotController:
             with self._lock:
                 if wheels:
                     self._check_can_drive()
-                    if self.edge_guard:
-                        x, y, _, origin = self._pose()
-                        if not self.memory.can_turn(x, y, origin, self._clock()):
-                            raise ToolError("A known edge is too close for an animation that moves the wheels: "
-                                            "back up first (onto known floor).")
-                self._stop_requested.clear()
-                try:
-                    clip = cli.play_anim_group(name, allowed_types=None if wheels else ANIMATION_TYPES)
-                except Exception as e:
-                    raise ToolError("Failed to play the animation: {}".format(e)) from e
-                if clip is None:
-                    raise ToolError(
-                        "No animation of group {!r} can be played now (cooldown or head angle).".format(name))
-                try:
-                    deadline = self._clock() + ANIMATION_TIMEOUT
-                    while not done.is_set() and self._clock() < deadline:
-                        flags = cli.robot_status
-                        if self._stop_requested.is_set():
-                            stopped_by = "stop"
-                        elif wheels and (cli.robot_picked_up or flags & robot.RobotStatusFlag.IS_PICKED_UP):
-                            stopped_by = "picked up"
-                        elif wheels and flags & robot.RobotStatusFlag.CLIFF_DETECTED:
-                            stopped_by = "cliff"
-                        if stopped_by:
-                            break
-                        self._sleep(POLL_INTERVAL)
-                finally:
-                    if not done.is_set():
-                        cli.cancel_anim()
-                    if wheels:
-                        cli.stop_all_motors()
+                    if self.edge_guard and not self._clear_to_turn():
+                        raise ToolError("A known edge is too close for an animation that moves the wheels: "
+                                        "back up first (onto known floor).")
+                if self._stops != stops:
+                    stopped_by = "stop"
+                else:
+                    try:
+                        try:
+                            clip = cli.play_anim_group(name, allowed_types=None if wheels else ANIMATION_TYPES)
+                        except Exception as e:
+                            raise ToolError("Failed to play the animation: {}".format(e)) from e
+                        if clip is None:
+                            raise ToolError(
+                                "No animation of group {!r} can be played now (cooldown or head angle).".format(name))
+                        deadline = self._clock() + ANIMATION_TIMEOUT
+                        while True:
+                            # A stop may have come while the clip was being queued: look even if it is already over.
+                            if self._stops != stops:
+                                stopped_by = "stop"
+                            elif done.is_set() or self._clock() >= deadline:
+                                break
+                            elif wheels:
+                                stopped_by = self._wheel_animation_hazard()
+                            if stopped_by:
+                                break
+                            self._sleep(POLL_INTERVAL)
+                    finally:
+                        if wheels:
+                            # Even after a reported end, which does not say which animation ended: frames that are
+                            # still queued would start the wheels again.
+                            try:
+                                cli.cancel_anim()
+                            finally:
+                                cli.stop_all_motors()
+                        elif clip is not None and (stopped_by or not done.is_set()):
+                            cli.cancel_anim()
         finally:
             cli.del_handler(event.EvtAnimationCompleted, handler)
         return {"animation": name, "clip": clip, "wheels": wheels, "finished": done.is_set(),
                 "stopped_by": stopped_by}
+
+    def _wheel_animation_hazard(self) -> str | None:
+        """ Why an animation that moves the wheels must stop now, if it must. """
+        cli = self.client
+        if self._state_is_stale():
+            return "stale state"
+        flags = cli.robot_status
+        if cli.robot_picked_up or flags & robot.RobotStatusFlag.IS_PICKED_UP:
+            return "picked up"
+        if flags & robot.RobotStatusFlag.CLIFF_DETECTED:
+            return "cliff"
+        if self.edge_guard and not self._clear_to_turn():
+            return "known edge"
+        return None
 
     # Camera
 
@@ -584,6 +654,14 @@ def _finite(value: Any, name: str) -> float:
     return number
 
 
+def _finite_argument(text: str) -> float:
+    """ A finite number of the command line. """
+    try:
+        return _finite(text, "the value")
+    except ToolError as e:
+        raise argparse.ArgumentTypeError("{!r} is not a finite number".format(text)) from e
+
+
 def _connect(robot_addr: tuple[str, int] | None) -> Any:
     from . import client as client_module
     cli = client_module.Client(robot_addr=robot_addr, enable_procedural_face=False) if robot_addr else \
@@ -636,8 +714,8 @@ def build_server(controller: RobotController) -> Any:
         "pycozmo",
         instructions=(
             "Controls a Cozmo robot through PyCozmo. Call connect first (the computer must be on the Wi-Fi network of "
-            "the robot). Movements are short and bounded, and stop when the robot is picked up or at a cliff; "
-            "call stop at any time."))
+            "the robot). Movements are short and bounded, and stop when the robot is picked up, at a cliff or no "
+            "longer reports its state; call stop at any time."))
     c = controller
 
     def connect() -> dict[str, Any]:
@@ -690,7 +768,8 @@ def build_server(controller: RobotController) -> Any:
     def play_animation(name: str, wheels: bool = False) -> dict[str, Any]:
         """
         Play an animation group and wait for its end, 20 s at most. With wheels=true its body motions play too
-        (refused when picked up, at a cliff or near a known edge; stopped on a pick up or a cliff).
+        (refused when picked up, at a cliff, near a known edge or without a fresh robot state, and stopped by any
+        of these).
         """
         return c.play_animation(name, wheels)
 
@@ -721,11 +800,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-drive", action="store_true", help="disable the wheels (look, speak, light, head, lift)")
     parser.add_argument("--no-edge-guard", action="store_true",
                         help="do not use the memory of the table edges to limit the moves")
-    parser.add_argument("--max-speed", type=float, default=Limits.max_speed_mmps, help="fastest wheel speed, in mm/s")
-    parser.add_argument("--max-drive", type=float, default=Limits.max_drive_mm, help="longest drive, in mm")
+    parser.add_argument("--max-speed", type=_finite_argument, default=Limits.max_speed_mmps,
+                        help="fastest wheel speed, in mm/s")
+    parser.add_argument("--max-drive", type=_finite_argument, default=Limits.max_drive_mm, help="longest drive, in mm")
     args = parser.parse_args(argv)
     limits = Limits(max_speed_mmps=min(max(args.max_speed, 1.0), robot.MAX_WHEEL_SPEED.mmps),
                     max_drive_mm=min(max(args.max_drive, 1.0), 1000.0))
+    for option, asked, used in (("--max-speed", args.max_speed, limits.max_speed_mmps),
+                                ("--max-drive", args.max_drive, limits.max_drive_mm)):
+        if asked != used:
+            logger.warning("{} {:g} is out of range: using {:g}.".format(option, asked, used))
     controller = RobotController(limits=limits, allow_drive=not args.no_drive, edge_guard=not args.no_edge_guard)
     try:
         server = build_server(controller)
