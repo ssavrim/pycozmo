@@ -105,6 +105,14 @@ message queue to the connection thread.
 The send thread reads a stream of outgoing packets from the outgoing message queue, builds Cozmo protocol frames
 and sends them over the UDP socket. It maintains a send window and resends packets that are not acknowledged in time.
 
+On the client side, one reliable-window slot is reserved for `StopAllMotors`. A stop takes precedence
+over unsent commands and discards queued motion and path commands that have not yet been sequenced.
+Packets already sequenced are not removed or renumbered. If every slot is occupied, the pending stop
+is sent when an acknowledgment makes room. Unacknowledged packets are retried, including when the
+first transmission gets no acknowledgment. This improves stop delivery under load, but an
+acknowledgment is not proof of physical motor state and an unresponsive link cannot guarantee a stop.
+The application remains responsible for cancelling producers of further motion and authorizing resume.
+
 The connection thread reads a stream of incoming packets from the incoming message queue and dispatches them to
 registered handler functions. It sends ping packets on a regular basis to maintain connection with the robot. 
 
