@@ -419,7 +419,7 @@ class AnimationController:
                              supervised: bool = False) -> Iterator[None]:
         """Validate and queue a complete clip, using its playback length in frames for the deadline."""
         with self._stream_lock:
-            wheel_animation = None
+            wheel_animation: tuple[Thread | None, int | None] | None = None
             if moves_wheels and supervised:
                 # No state checks, but still a wheel animation: the deadline, cancel and final stop apply.
                 wheel_animation = (None, None)
