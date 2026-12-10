@@ -117,9 +117,12 @@ class AnimationController:
     #: A frame held for lack of room is sent after this long without the robot playing anything: the bytes counted as
     #: waiting on it were lost.
     STALL_TIMEOUT = 0.5
-    MAX_ANIMATION_SECONDS = 20.0
+    #: Longest clip accepted. The longest original clip lasts 29.7 s.
+    MAX_ANIMATION_SECONDS = 30.0
     #: Allow two buffer stalls and an additional interval for the robot's completion report.
     PLAYBACK_GRACE_SECONDS = 3 * STALL_TIMEOUT
+    #: Allowed slowdown of playback: the frame timer never catches up after a late frame, and holds delay frames.
+    PLAYBACK_SLOWDOWN = 1.25
 
     def __init__(self, cli: "Client") -> None:
         self.cli = cli
@@ -203,12 +206,12 @@ class AnimationController:
             self._end_frame = None
             self._finish_animation(locally=True)
 
-    def _finish_animation(self, *, locally: bool = False) -> None:
+    def _finish_animation(self, *, locally: bool = False, cancelled: bool = False) -> None:
         self._completed_locally = locally
         self.playing_animation = False
         self._clear_last_image_pkt()
         try:
-            self._finish_motion()
+            self._finish_motion(cancelled=cancelled)
         finally:
             self.cli.conn.post_event(event.EvtAnimationCompleted, self.cli)
 
@@ -335,7 +338,7 @@ class AnimationController:
                     reason = (self.cli._wheel_motion_error(origin_id) if owner.is_alive()
                               else "The wheel animation caller exited.")
                 if reason or time.monotonic() >= self._animation_deadline:
-                    logger.debug("Cancelling animation: %s", reason or "playback timed out")
+                    logger.warning("Cancelling animation: %s", reason or "Playback timed out.")
                     self._cancel_anim(notify_completion=True)
                     return False
             return self._send_next_frame()
@@ -428,14 +431,19 @@ class AnimationController:
                 raise
             self._wheel_animation = wheel_animation
             lead = self.LEAD_FRAMES + self.LEAD_SLACK
-            budget = (num_frames + lead) / robot.FRAME_RATE + self.PLAYBACK_GRACE_SECONDS
+            nominal = (num_frames + lead) / robot.FRAME_RATE
+            budget = nominal * self.PLAYBACK_SLOWDOWN + self.PLAYBACK_GRACE_SECONDS
             self._animation_deadline = time.monotonic() + budget
 
-    def _finish_motion(self) -> None:
+    def _finish_motion(self, *, cancelled: bool) -> None:
         self._animation_deadline = None
         if self._wheel_animation is not None:
             self._wheel_animation = None
-            self.cli.stop_all_motors()
+            if cancelled:
+                self.cli.stop_all_motors()
+            else:
+                # Head and lift moves can outlast the last frame: only stop the wheels.
+                self.cli._stop_wheels()
 
     def cancel_wheel_animation(self) -> None:
         with self._stream_lock:
@@ -454,9 +462,9 @@ class AnimationController:
             self._send_frame_packet(protocol_encoder.EndAnimation())
         finally:
             if notify_completion:
-                self._finish_animation(locally=True)
+                self._finish_animation(locally=True, cancelled=True)
             else:
-                self._finish_motion()
+                self._finish_motion(cancelled=True)
 
     def enable_animations(self, enabled: bool = True) -> None:
         with self._stream_lock:

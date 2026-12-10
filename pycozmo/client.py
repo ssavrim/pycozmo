@@ -5,7 +5,7 @@ Cozmo protocol client and high-level API.
 """
 
 from contextlib import nullcontext
-from threading import Event, Lock, RLock, Timer
+from threading import Event, Lock, RLock, Timer, current_thread
 from typing import Any
 import json
 import math
@@ -48,8 +48,9 @@ __all__ = [
 CUBE_GAMMA = 0x80
 
 _STATE_MAX_AGE = 0.5
+# How long a movement that needs a fresh state waits for the next report, e.g. right after connecting.
+_STATE_WAIT_SECONDS = 1.0
 _MOTION_POLL_INTERVAL = 0.05
-_DRIVE_LEASE_SECONDS = 6.0  # Covers a complete bounded drive from the MCP controller.
 _MAX_MOTION_SECONDS = 10.0
 _MAX_PATH_DISTANCE_MM = 300.0
 # A 300 mm line and a half turn take about 11.5 seconds at the path segment settings.
@@ -57,11 +58,6 @@ _MAX_PATH_SECONDS = 20.0
 _MAX_WHEEL_ACCEL = robot.MAX_WHEEL_SPEED.mmps  # Allow reaching top speed in one second.
 _MAX_TURN_SPEED = 2.0 * robot.MAX_WHEEL_SPEED.mmps / robot.TRACK_WIDTH.mm
 _MAX_JOINT_RATE = 10.0  # Matches the default speed and acceleration of the position commands.
-_DEFAULT_ANIMATION_TRACKS = (
-    anim_encoder.AnimHeadAngle, anim_encoder.AnimLiftHeight, anim_encoder.AnimBackpackLights,
-    anim_encoder.AnimFaceAnimation, anim_encoder.AnimProceduralFace, anim_encoder.AnimRobotAudio,
-    anim_encoder.AnimEvent,
-)
 _ANIMATION_ACTIONS = (
     protocol_encoder.AnimHead, protocol_encoder.AnimLift, protocol_encoder.AnimBody,
     protocol_encoder.RecordHeading, protocol_encoder.TurnToRecordedHeading,
@@ -130,8 +126,10 @@ class Client(event.Dispatcher):
         self._state_lock = RLock()
         self._state_received_at: float | None = None
         self._state_current = False
+        self._state_event = Event()
         self._table_memory = edges.TableMemory()
         self._motor_lock = RLock()
+        self._wheels_driving = False
         self._wheel_timer: Timer | None = None
         self._path_lock = Lock()
         self._path_cancelled = Event()
@@ -214,7 +212,7 @@ class Client(event.Dispatcher):
             self._state_current = False
         self.anim_controller.cancel_wheel_animation()
         with self._motor_lock:
-            if self._wheel_timer is not None or self._path_lock.locked():
+            if self._wheels_driving or self._path_lock.locked():
                 self.stop_all_motors()
 
     def _enable_robot(self) -> None:
@@ -393,6 +391,7 @@ class Client(event.Dispatcher):
                                        pkt.status, received_at)
             self._state_received_at = received_at
             self._state_current = True
+            self._state_event.set()
         self.dispatch(event.EvtRobotStateUpdated, self)
         # Dispatch status flag change events.
         for flag, evt in event.STATUS_EVENTS.items():
@@ -423,6 +422,17 @@ class Client(event.Dispatcher):
         """Seconds since the last valid RobotState, or infinity until the first valid report."""
         with self._state_lock:
             return math.inf if self._state_received_at is None else time.monotonic() - self._state_received_at
+
+    def _await_fresh_state(self) -> None:
+        """Wait briefly for a fresh state: wait_for_robot() can return before the first report is processed."""
+        if current_thread() is self.conn:
+            # Reports are processed by this thread: none can arrive while it waits.
+            return
+        with self._state_lock:
+            if self._state_current and self.state_age() < _STATE_MAX_AGE:
+                return
+            self._state_event.clear()
+        self._state_event.wait(_STATE_WAIT_SECONDS)
 
     def _wheel_motion_error(self, origin_id: int | None = None) -> str | None:
         """Check whether an unattended wheel movement can continue from the current pose."""
@@ -593,10 +603,14 @@ class Client(event.Dispatcher):
 
     def drive_wheels(self, lwheel_speed: float, rwheel_speed: float,
                      lwheel_acc: float | None = 0.0, rwheel_acc: float | None = 0.0,
-                     duration: float | None = None) -> None:
-        """Drive for a timed interval capped at 10 seconds.
+                     duration: float | None = None, *, lease: float | None = None) -> None:
+        """
+        Drive the wheels, at speeds clamped to robot.MAX_WHEEL_SPEED.
 
-        For continuous driving, omit the duration and reissue the command before the six-second lease expires.
+        With a duration, capped at 10 seconds, block and then stop the motors, also when interrupted. Without one,
+        return immediately: the wheels run until stop_all_motors() or disconnect(). A lease (in seconds, capped at 10)
+        makes the client stop the motors unless another wheel command replaces this one before it expires.
+        Neither protects against the death or suspension of the whole process.
         """
         left_acc = 0.0 if lwheel_acc is None else lwheel_acc
         right_acc = 0.0 if rwheel_acc is None else rwheel_acc
@@ -606,61 +620,88 @@ class Client(event.Dispatcher):
             rwheel_speed_mmps=_limit_rate(rwheel_speed, robot.MAX_WHEEL_SPEED.mmps),
             lwheel_accel_mmps2=_limit_rate(left_acc, _MAX_WHEEL_ACCEL),
             rwheel_accel_mmps2=_limit_rate(right_acc, _MAX_WHEEL_ACCEL))
+        if duration is not None and lease is not None:
+            raise ValueError("Use either a duration or a lease.")
         seconds = _bounded_duration(duration) if duration is not None else None
+        if lease is not None:
+            lease = _bounded_duration(lease)
         if duration is not None and seconds != duration:
             logger.warning("Wheel drive duration of %g seconds was capped at %g seconds.", duration, seconds)
-        self._drive_with_deadman(pkt, seconds, moving=bool(lwheel_speed or rwheel_speed))
+        self._send_wheel_command(pkt, seconds, lease, moving=bool(lwheel_speed or rwheel_speed))
 
-    def turn_in_place(self, speed: util.Angle, accel: float = 10.0) -> None:
+    def turn_in_place(self, speed: util.Angle, accel: float = 10.0, *, lease: float | None = None) -> None:
         """
-        Turn on the spot at an angular speed (positive: counterclockwise) for up to six seconds.
+        Turn on the spot at an angular speed per second (positive: counterclockwise) until stop_all_motors().
 
-        Reissue the command before the six-second lease expires to keep turning.
+        A lease (in seconds, capped at 10) makes the client stop the motors unless another wheel command replaces
+        this one before it expires.
+
         The firmware drives the treads: wheel speeds computed from the width of the robot turn it less than half as far.
         """
         _finite(speed.radians, accel)
+        if lease is not None:
+            lease = _bounded_duration(lease)
         pkt = protocol_encoder.TurnInPlaceAtAngularSpeed(
             speed_rad_per_sec=_limit_rate(speed.radians, _MAX_TURN_SPEED),
             accel_rad_per_sec2=_limit_rate(accel, _MAX_TURN_SPEED))
-        self._drive_with_deadman(pkt, None, moving=bool(speed.radians))
+        self._send_wheel_command(pkt, None, lease, moving=bool(speed.radians))
 
-    def _drive_with_deadman(self, pkt: protocol_encoder.Packet, duration: float | None, *, moving: bool) -> None:
-        timer = Timer(_DRIVE_LEASE_SECONDS if duration is None else duration, lambda: self._stop_wheel_command(timer))
-        timer.daemon = True
-        sent = False
-        try:
-            with self._motor_lock:
-                if self._wheel_timer is not None:
-                    self._wheel_timer.cancel()
-                self._wheel_timer = timer
+    def _send_wheel_command(self, pkt: protocol_encoder.Packet, duration: float | None, lease: float | None, *,
+                            moving: bool) -> None:
+        expiry = duration if duration is not None else lease if moving else None
+        timer: Timer | None = None
+        if expiry is not None:
+            timer = Timer(expiry, lambda: self._stop_wheel_command(timer))
+            timer.daemon = True
+        with self._motor_lock:
+            self._release_wheel_timer()
+            self._wheel_timer = timer
+            self._wheels_driving = moving
+            try:
                 self.conn.send(pkt)
-                if moving or duration is not None:
+                if timer is not None:
                     timer.start()
-                else:
-                    self._wheel_timer = None
-                sent = True
-            if duration is not None:
+            except BaseException:
+                self.stop_all_motors()
+                raise
+        if duration is not None:
+            try:
                 time.sleep(duration)
-        finally:
-            if duration is not None or not sent:
+            finally:
                 self._stop_wheel_command(timer)
 
-    def _stop_wheel_command(self, timer: Timer) -> None:
+    def _stop_wheel_command(self, timer: Timer | None) -> None:
+        """Stop the motors, unless a newer command has replaced the one that this timer belongs to."""
         with self._motor_lock:
             if self._wheel_timer is timer:
                 self.stop_all_motors()
 
+    def _release_wheel_timer(self) -> None:
+        if self._wheel_timer is not None:
+            self._wheel_timer.cancel()
+            self._wheel_timer = None
+
+    def _end_wheel_command(self) -> None:
+        self._release_wheel_timer()
+        self._wheels_driving = False
+        self._path_cancelled.set()
+
+    def _stop_wheels(self) -> None:
+        """Stop the wheels, leaving head and lift movements running."""
+        with self._motor_lock:
+            self._end_wheel_command()
+            self.conn.send(protocol_encoder.DriveWheels())
+
     def stop_all_motors(self) -> None:
         with self._motor_lock:
-            if self._wheel_timer is not None:
-                self._wheel_timer.cancel()
-                self._wheel_timer = None
-            self._path_cancelled.set()
+            self._end_wheel_command()
             self.conn.send(protocol_encoder.StopAllMotors())
 
     def go_to_pose(self, pose: util.Pose, relative_to_robot: bool = False, *,
                    timeout: float = _MAX_PATH_SECONDS) -> None:
         """Move up to 300 mm with fresh robot state and a timeout of at most 20 seconds.
+
+        Wait up to a second for a fresh state first.
 
         Raise InvalidOperation if the path is cancelled or interrupted, or Timeout if it takes too long.
         """
@@ -669,6 +710,7 @@ class Client(event.Dispatcher):
         if not self._path_lock.acquire(blocking=False):
             raise exception.InvalidOperation("A path is already in progress.")
         try:
+            self._await_fresh_state()
             self._go_to_pose(pose, relative_to_robot, timeout)
         finally:
             self._path_lock.release()
@@ -729,7 +771,7 @@ class Client(event.Dispatcher):
                 reason = self._wheel_motion_error(current.origin_id)
                 if reason:
                     raise exception.InvalidOperation(reason)
-                if self._wheel_timer is not None:
+                if self._wheels_driving:
                     self.stop_all_motors()
                 self._path_cancelled.clear()
                 started = True
@@ -843,7 +885,12 @@ class Client(event.Dispatcher):
         logger.debug("Loaded {} in {:.02f} s.".format(fspec, time.perf_counter() - start_time))
 
     def play_anim_ppclip(self, ppclip: anim.PreprocessedClip) -> None:
-        """Play a prepared clip of up to 20 seconds, including any supplied wheel keyframes."""
+        """
+        Play a prepared clip of up to 30 seconds, including any supplied wheel keyframes.
+
+        A clip that moves the wheels raises InvalidOperation without a fresh, safe robot state (waiting up to a
+        second for one), and is cancelled when the state stops being safe or the calling thread exits.
+        """
         # Send frames to the animation controller, one per 1/30 s. Keyframes whose trigger
         # times fall in the same frame share it: a frame per keyframe stretched the animation
         # and put silent frames between consecutive audio frames (choppy sound).
@@ -890,6 +937,9 @@ class Client(event.Dispatcher):
         # Older frame sinks can still accept individual frames. The built-in controller holds
         # its stream lock across cancellation and the complete submission.
         submission = getattr(self.anim_controller, "animation_submission", None)
+        if moves_wheels and submission is not None:
+            # Before taking the stream lock: the thread that processes reports also takes it.
+            self._await_fresh_state()
         with submission(moves_wheels, playback_frames) if submission is not None else nullcontext():
             self.cancel_anim()
             start_pkt = protocol_encoder.StartAnimation(anim_id=self._next_anim_id)
@@ -905,8 +955,8 @@ class Client(event.Dispatcher):
             self._current_anim_id = self._next_anim_id
             self._next_anim_id = self._next_anim_id % 255 + 1
 
-    def play_anim(self, name: str, *, allowed_types: Any = _DEFAULT_ANIMATION_TRACKS) -> None:
-        """Play a clip with wheel tracks excluded by default. Pass None to opt into all tracks."""
+    def play_anim(self, name: str, *, allowed_types: Any = None) -> None:
+        """Play an original clip, optionally filtering to specified keyframe types."""
         if not self._clip_metadata:
             raise ValueError("Animations not loaded.")
         elif name not in self._clip_metadata:
@@ -914,21 +964,20 @@ class Client(event.Dispatcher):
 
         if name not in self._clips:
             self._load_clips(self._clip_metadata[name].fspec)
-        if allowed_types is not _DEFAULT_ANIMATION_TRACKS:
+        if allowed_types is not None:
             ppclip = anim.PreprocessedClip.from_anim_clip(self._clips[name], allowed_types=allowed_types)
         else:
             if name not in self._ppclips:
-                self._ppclips[name] = anim.PreprocessedClip.from_anim_clip(
-                    self._clips[name], allowed_types=allowed_types)
+                self._ppclips[name] = anim.PreprocessedClip.from_anim_clip(self._clips[name])
             ppclip = self._ppclips[name]
         self.play_anim_ppclip(ppclip)
 
     def cancel_anim(self) -> None:
         self.anim_controller.cancel_anim()
 
-    def play_anim_group(self, anim_group_name: str, *, allowed_types: Any = _DEFAULT_ANIMATION_TRACKS) -> str | None:
+    def play_anim_group(self, anim_group_name: str, *, allowed_types: Any = None) -> str | None:
         """
-        Play an animation of a group with wheel tracks excluded by default. Pass None for all tracks.
+        Play an animation of a group, optionally filtering to specified keyframe types.
 
         Returns the name of the clip that plays, or None when the group is unknown or none of its clips can play now.
         """
