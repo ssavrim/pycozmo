@@ -3,13 +3,17 @@
 
 Cozmo robot over-the-air (OTA) firmware update application.
 
+The .safe file is checked for a plausible size and header only: its signatures and contents are NOT verified.
+
 """
 
 import sys
-import os
+import io
 import json
 import math
-from threading import Event
+import hashlib
+import queue
+import re
 import time
 import argparse
 from typing import Any, BinaryIO
@@ -17,14 +21,28 @@ from typing import Any, BinaryIO
 import pycozmo
 
 
+CHUNK_SIZE = 1024
+#: Size of the JSON header at the start of a .safe file.
+HEADER_SIZE = 1024
+#: Chunk ID of the packet that ends the transfer; data chunks must use lower IDs.
+END_CHUNK_ID = 0xFFFF
+#: Upper bound of the size of a .safe file.
+MAX_SAFE_SIZE = 16 * 1024 * 1024
+
+STATUS_OK = 0
+STATUS_COMPLETE = 10
+
+#: Timeouts in seconds, waiting for FirmwareUpdateResult.
+INIT_TIMEOUT = 30.0
+ACK_TIMEOUT = 10.0
+COMPLETE_TIMEOUT = 10.0
+
 safe_file = ""
 verbose = False
 
 chunk_id = 0
-evt = Event()
-
-last_chunk_id = -1
-last_status = -1
+#: Received (status, chunk_id) results, not yet checked.
+results: "queue.Queue[tuple[int, int]]" = queue.Queue()
 
 
 class UpdateError(Exception):
@@ -32,46 +50,87 @@ class UpdateError(Exception):
     pass
 
 
+class HeaderError(UpdateError):
+    """ The .safe file has a readable header or size that is not acceptable. """
+    pass
+
+
 def on_firmware_update_result(_: Any, pkt: pycozmo.protocol_encoder.FirmwareUpdateResult) -> None:
     """ FirmwareUpdateResult packet handler. """
 
-    global last_chunk_id
-    global last_status
-
-    last_chunk_id = pkt.chunk_id
-    last_status = pkt.status
-
     if verbose:
-        print("Progress: {} bytes / {} chunks; status {}".format(pkt.byte_count, last_chunk_id, last_status))
+        print("Progress: {} bytes / {} chunks; status {}".format(pkt.byte_count, pkt.chunk_id, pkt.status))
 
-    evt.set()
+    results.put((pkt.status, pkt.chunk_id))
 
 
-def wait_for_result(timeout: float | None = None) -> None:
-    """ Wait for result message. """
+def next_result(timeout: float) -> tuple[int, int]:
+    """ Return the next (status, chunk_id) result. Fail if none arrives in time. """
 
-    evt.wait(timeout=timeout)
-    evt.clear()
+    try:
+        return results.get(timeout=max(timeout, 0.0))
+    except queue.Empty:
+        raise UpdateError("Timed out waiting for the robot to confirm the transfer.") from None
 
-    # 0 indicates operation success and 10 indicates update completion.
-    if last_status and last_status != 10:
-        raise UpdateError("Update failed with error code {}.".format(last_status))
+
+def check_ack(status: int, ack_id: int, acked_id: int, sent_id: int) -> None:
+    """ Check that a result acknowledges a chunk that was sent and not yet acknowledged. """
+
+    if status != STATUS_OK:
+        raise UpdateError("Update failed with status {}.".format(status))
+    if not acked_id < ack_id <= sent_id:
+        raise UpdateError("Unexpected acknowledgement of chunk {} (expected {} to {}).".format(
+            ack_id, acked_id + 1, sent_id))
+
+
+def wait_for_ack(timeout: float, acked_id: int, sent_id: int) -> int:
+    """
+    Wait for at least one acknowledgement and check all those received.
+
+    :param acked_id: last chunk ID acknowledged so far, -1 if none.
+    :param sent_id: last chunk ID sent.
+    :return: the last chunk ID acknowledged.
+    """
+
+    status, ack_id = next_result(timeout)
+    while True:
+        check_ack(status, ack_id, acked_id, sent_id)
+        acked_id = ack_id
+        if results.empty():
+            return acked_id
+        status, ack_id = results.get_nowait()
+
+
+def wait_for_completion(timeout: float, acked_id: int, sent_id: int) -> None:
+    """ Wait for the completion status, which may follow late chunk acknowledgements. """
+
+    deadline = time.monotonic() + timeout
+    while True:
+        status, ack_id = next_result(deadline - time.monotonic())
+        if status == STATUS_COMPLETE:
+            if ack_id not in (sent_id, END_CHUNK_ID):
+                raise UpdateError("Unexpected completion for chunk {} (expected {}).".format(ack_id, sent_id))
+            return
+        check_ack(status, ack_id, acked_id, sent_id)
+        acked_id = ack_id
 
 
 def send_chunk(cli: pycozmo.client.Client, f: BinaryIO) -> bool:
-    """ Read and send a chunk. """
+    """ Read and send a chunk. Return True when there is nothing left to send. """
 
     global chunk_id
 
-    chunk = f.read(1024)
+    chunk = f.read(CHUNK_SIZE)
     if chunk:
-        if len(chunk) < 1024:
+        if len(chunk) < CHUNK_SIZE:
             # Pad last chunk.
-            chunk = chunk.ljust(1024, b"\0")
+            chunk = chunk.ljust(CHUNK_SIZE, b"\0")
             res = True
         else:
             res = False
 
+        if chunk_id >= END_CHUNK_ID:
+            raise UpdateError("Firmware is too large for the transfer protocol.")
         pkt = pycozmo.protocol_encoder.FirmwareUpdate(chunk_id=chunk_id, data=chunk)
         cli.conn.send(pkt)
 
@@ -83,69 +142,129 @@ def send_chunk(cli: pycozmo.client.Client, f: BinaryIO) -> bool:
     return res
 
 
+def transfer(cli: pycozmo.client.Client, data: bytes) -> None:
+    """ Send the firmware image, checking every confirmation of the robot. """
+
+    global chunk_id
+
+    chunk_id = 0
+    # Discard results of an earlier transfer.
+    while not results.empty():
+        results.get_nowait()
+
+    total_chunks = math.ceil(len(data) / CHUNK_SIZE)
+    if verbose:
+        print("Safe size: {} bytes / {} chunks".format(len(data), total_chunks))
+
+    f = io.BytesIO(data)
+
+    print("Initiating update...")
+    send_chunk(cli, f)
+    acked_id = wait_for_ack(INIT_TIMEOUT, -1, 0)
+
+    print("Transferring firmware...")
+    done = False
+    while not done:
+        if verbose:
+            print("Sending chunk {}/{}...".format(chunk_id+1, total_chunks))
+        # For some reason the robot sends FirmwareUpdateResult only every 2 chunks.
+        first_id = chunk_id
+        send_chunk(cli, f)
+        done = send_chunk(cli, f)
+        # A trailing single chunk may not be confirmed on its own; completion is still required below.
+        if chunk_id - first_id == 2:
+            acked_id = wait_for_ack(ACK_TIMEOUT, acked_id, chunk_id - 1)
+
+    # Finalize update
+    print("Finalizing update...")
+    pkt = pycozmo.protocol_encoder.FirmwareUpdate(chunk_id=END_CHUNK_ID, data=b"\0" * CHUNK_SIZE)
+    cli.conn.send(pkt)
+    wait_for_completion(COMPLETE_TIMEOUT, acked_id, chunk_id - 1)
+
+
 def update(cli: pycozmo.client.Client) -> None:
     """ Perform robot OTA firmware update. """
+
+    data, _ = read_safe(safe_file)
 
     # Register for FirmwareUpdateResult packets.
     cli.add_handler(pycozmo.protocol_encoder.FirmwareUpdateResult, on_firmware_update_result)
 
-    safe_size = os.path.getsize(safe_file)
-    total_chunks = math.ceil(safe_size / 1024)
-    if verbose:
-        print("Safe size: {} bytes / {} chunks".format(safe_size, total_chunks))
-
-    with open(safe_file, "rb") as f:
-
-        print("Initiating update...")
-        send_chunk(cli, f)
-        wait_for_result(30.0)
-        if last_status != 0:
-            raise UpdateError("Failed to receive initialization confirmation.")
-
-        print("Transferring firmware...")
-        done = False
-        while not done:
-            if verbose:
-                print("Sending chunk {}/{}...".format(chunk_id+1, total_chunks))
-            # For some reason the robot sends FirmwareUpdateResult only every 2 chunks.
-            send_chunk(cli, f)
-            done = send_chunk(cli, f)
-            wait_for_result(0.5)
-
-    # Finalize update
-    print("Finalizing update...")
-    pkt = pycozmo.protocol_encoder.FirmwareUpdate(chunk_id=0xFFFF, data=b"\0" * 1024)
-    cli.conn.send(pkt)
-    wait_for_result(10.0)
-    if last_status != 10:
-        raise UpdateError("Failed to receive update confirmation (status {}).".format(last_status))
+    transfer(cli, data)
 
     time.sleep(15.0)
 
     print("Done.")
 
 
+def read_safe(fspec: str) -> tuple[bytes, dict[str, Any]]:
+    """
+    Read a .safe file and check its size and header.
+
+    :return: the file contents and the decoded header.
+    :raises HeaderError: if the size or the header fields are not acceptable.
+    :raises UpdateError: if the file or its header cannot be read.
+    """
+
+    try:
+        with open(fspec, "rb") as f:
+            data = f.read(MAX_SAFE_SIZE + 1)
+    except OSError as e:
+        raise UpdateError(str(e)) from e
+    if len(data) > MAX_SAFE_SIZE:
+        raise HeaderError("File is larger than {} bytes.".format(MAX_SAFE_SIZE))
+    if len(data) <= HEADER_SIZE:
+        raise HeaderError("File is too short ({} bytes) to contain a header and firmware.".format(len(data)))
+
+    try:
+        header = json.loads(data[:HEADER_SIZE].decode("utf-8").rstrip("\0"))
+    except (ValueError, RecursionError) as e:
+        raise UpdateError(str(e)) from e
+
+    if not isinstance(header, dict):
+        raise HeaderError("The header is not a JSON object.")
+    version = header.get("version")
+    if type(version) is not int or version <= 0:
+        raise HeaderError("The header field 'version' must be a positive integer.")
+    for k in ("wifiSig", "rtipSig", "bodySig"):
+        value = header.get(k)
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", value):
+            raise HeaderError("The header field '{}' must be 40 hexadecimal digits.".format(k))
+
+    return data, header
+
+
 def verify_safe(fspec: str, signature: bool) -> None:
     """ Perform .safe file sanity check. """
 
     try:
-        with open(fspec, "rb") as f:
-            raw_sig = f.read(1024).decode("utf-8").rstrip("\0")
-        sig = json.loads(raw_sig)
-    except Exception as e:
+        data, header = read_safe(fspec)
+    except HeaderError as e:
+        print("ERROR: Invalid .safe file. {}".format(e))
+        sys.exit(2)
+    except UpdateError as e:
         print("ERROR: Failed to read signature from .safe file. {}".format(e))
         sys.exit(1)
 
-    for k in ("version", "wifiSig", "rtipSig", "bodySig"):
-        if k not in sig:
-            print("ERROR: Invalid .safe file.")
-            sys.exit(2)
-
     if signature:
-        print(json.dumps(sig, indent=4, separators=(",", ": ")))
+        print(json.dumps(header, indent=4, separators=(",", ": ")))
         sys.exit(0)
     else:
-        print("Updating to version {}...".format(sig["version"]))
+        print("Firmware version {}, {} bytes, SHA-256 {}".format(
+            header["version"], len(data), hashlib.sha256(data).hexdigest()))
+
+
+def confirm() -> bool:
+    """ Ask for explicit confirmation. Anything but "yes", including end of input, is a refusal. """
+
+    print("WARNING: This replaces the robot firmware. The signatures and contents of the file are not verified;\n"
+          "a wrong or interrupted update may leave the robot unusable. Keep the robot charged.")
+    try:
+        answer = input("Type 'yes' to update the robot: ")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    return answer.strip().lower() == "yes"
 
 
 def parse_args():
@@ -170,6 +289,10 @@ def main():
 
     # Verify .safe file.
     verify_safe(safe_file, args.signature)
+
+    if not confirm():
+        print("Update cancelled.")
+        sys.exit(4)
 
     # Update robot.
     try:

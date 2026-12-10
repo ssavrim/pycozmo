@@ -18,8 +18,12 @@ Accepted inputs: an XAPK (APK and OBB in one archive), an APK with its OBB, or t
 OBB alone. The reference is version 3.4.0 (version code 1204).
 Specification: ``docs/specs/resources.md``.
 
-The signer check compares the APK signing certificate with Anki's. It detects a
-different application, not a tampered one: signatures are not verified.
+The APK and OBB must have the SHA-256 of the reference packages, unless unverified
+input is explicitly allowed.
+
+The certificate check only looks for Anki's certificate in the APK. A certificate
+being present is not signature verification: signatures are not verified, and a
+tampered APK can carry the same certificate. It says nothing about the OBB.
 
 """
 
@@ -471,7 +475,8 @@ def _prepare_marker_library(src: "_Source", tmp: pathlib.Path, warnings: List[st
 
 def prepare(source: PathLike, *, obb: Optional[PathLike] = None, dest: Optional[PathLike] = None,
             force: bool = False, include_firmware: bool = False, allow_other_version: bool = False,
-            allow_other_signer: bool = False, progress: Optional[ProgressCallback] = None) -> ResourceManifest:
+            allow_other_signer: bool = False, progress: Optional[ProgressCallback] = None,
+            allow_unverified: bool = False) -> ResourceManifest:
     """
     Extract the resources of a Cozmo application package supplied by the user.
 
@@ -481,8 +486,10 @@ def prepare(source: PathLike, *, obb: Optional[PathLike] = None, dest: Optional[
     :param force: replace resources that are already prepared.
     :param include_firmware: also extract the robot firmware images (read-only use).
     :param allow_other_version: accept a version other than 3.4.0 (1204).
-    :param allow_other_signer: accept an APK not signed with Anki's certificate.
+    :param allow_other_signer: accept an APK without Anki's certificate (signatures are never verified).
     :param progress: called with (stage, fraction between 0 and 1).
+    :param allow_unverified: accept an APK or OBB whose SHA-256 differs from the reference package.
+        Needed in addition to ``allow_other_version`` or ``allow_other_signer`` for such packages.
     :raises ResourceError: if the input is unsuitable or extraction fails.
     """
     source = pathlib.Path(source)
@@ -511,19 +518,26 @@ def prepare(source: PathLike, *, obb: Optional[PathLike] = None, dest: Optional[
                 raise ResourceError(msg)
             warnings.append(msg)
 
-        # Signer.
+        # Certificate (presence only, not signature verification).
         signer = None
         if src.apk is not None:
             signer = _apk_signer_sha256(src.apk)
             if signer != ANKI_SIGNER_SHA256:
-                msg = "The APK is not signed with Anki's certificate ({}).".format(signer or "none found")
+                msg = "The APK does not carry Anki's certificate ({}).".format(signer or "none found")
                 if not allow_other_signer:
                     raise ResourceError(msg)
                 warnings.append(msg)
-            if src.apk_sha256 != REFERENCE_APK_SHA256:
-                warnings.append("The APK differs from the reference 3.4.0 package.")
+
+        # Checksums.
+        mismatches = []
+        if src.apk is not None and src.apk_sha256 != REFERENCE_APK_SHA256:
+            mismatches.append("The APK differs from the reference 3.4.0 package.")
         if src.obb_sha256 != REFERENCE_OBB_SHA256:
-            warnings.append("The OBB differs from the reference 3.4.0 package.")
+            mismatches.append("The OBB differs from the reference 3.4.0 package.")
+        if mismatches and not allow_unverified:
+            raise ResourceError(" ".join(mismatches) + " Its content cannot be trusted; "
+                                "allow unverified packages to use it anyway.")
+        warnings.extend(mismatches)
 
         # Extraction to a temporary directory.
         if tmp.exists():
@@ -590,6 +604,9 @@ def prepare(source: PathLike, *, obb: Optional[PathLike] = None, dest: Optional[
 def verify(root: Optional[PathLike] = None) -> List[str]:
     """
     Check prepared resources against their manifest.
+
+    This detects later changes of the files, not an untrusted origin: the manifest is not
+    authenticated, and the reference checksums and certificate are not checked again.
 
     :return: a list of problems, empty if the resources match the manifest.
     """

@@ -29,11 +29,18 @@ Reference version: **3.4.0, version code 1204**, package `com.anki.cozmo`.
 
 1. **Version**: from `manifest.json` (XAPK) or the OBB name `main.<code>.com.anki.cozmo.obb`.
    Another or unknown version is refused unless explicitly allowed (warning in the manifest).
-2. **Package**: an XAPK of another package is refused.
-3. **Signer**: SHA-256 of the first certificate of `META-INF/*.RSA|DSA|EC` (PKCS#7) compared with
-   the reference; mismatch refused unless allowed. Signatures are not verified: this check
-   identifies the publisher, it does not detect tampering. An OBB alone has no signer.
-4. **Checksums**: APK and OBB compared with the reference; a difference is a warning.
+   Both sources are claims of the input itself.
+2. **Package**: an XAPK whose `manifest.json` names another package is refused. The Android
+   manifest of the APK is not read.
+3. **Certificate**: SHA-256 of the first certificate of `META-INF/*.RSA|DSA|EC` (PKCS#7) compared
+   with the reference; mismatch refused unless allowed. **This is not signature verification**:
+   it only shows that a certificate is present. Anki's certificate is public, so a tampered APK
+   can carry it. An OBB has no certificate.
+4. **Checksums**: SHA-256 of the APK (when there is one) and of the OBB compared with the
+   reference; a difference is refused unless unverified packages are explicitly allowed
+   (`allow_unverified`, `--allow-unverified`; warning in the manifest). This is the only check
+   of the content. Another version or a re-signed APK has other checksums, so it needs this
+   option too.
 5. **Safe extraction**: members with an absolute path, a backslash, a drive letter or a `..`
    component, and links, are refused; at most 1 GiB is extracted; a member larger than
    declared is refused.
@@ -80,10 +87,12 @@ SHA-256, signer SHA-256, preparation time (UTC, ISO 8601), PyCozmo version, cont
 `cozmo_resources/` in sorted order): `<relative path>\0<SHA-256 of the file>\n`.
 
 `verify` reports: missing manifest or required files, counts different from the manifest, and,
-if those match, a different `tree_sha256`.
+if those match, a different `tree_sha256`. It detects later changes of the files only: the
+manifest is not authenticated, and the reference checksums and certificate are not checked again.
+Resources prepared with unverified packages (see the manifest warnings) are untrusted data.
 
 ## Command line
 
 `pycozmo_resources.py [--dest DIR] status | prepare SOURCE [--obb FILE] [--force]
-[--include-firmware] [--allow-other-version] [--allow-other-signer] | verify | remove`.
+[--include-firmware] [--allow-other-version] [--allow-other-signer] [--allow-unverified] | verify | remove`.
 `download` only explains how to use `prepare`.

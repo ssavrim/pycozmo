@@ -5,9 +5,11 @@ No resource of the Cozmo application is used: the archives are built here.
 """
 
 import hashlib
+import importlib.util
 import io
 import json
 import zipfile
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -85,6 +87,12 @@ def xapk(path, version_code="1204", obb=None, package="com.anki.cozmo", cert=FAK
     return path
 
 
+def prepare(source, **kwargs):
+    """ Prepare a synthetic package, which never has the reference checksums. """
+    kwargs.setdefault("allow_unverified", True)
+    return resources.prepare(source, **kwargs)
+
+
 @pytest.fixture(autouse=True)
 def trust_fake_signer(monkeypatch):
     monkeypatch.setattr(resources, "ANKI_SIGNER_SHA256", hashlib.sha256(FAKE_CERT).hexdigest())
@@ -99,8 +107,8 @@ def test_signer_certificates():
 def test_prepare_from_xapk(tmp_path):
     dest = tmp_path / "assets"
     stages = set()
-    manifest = resources.prepare(xapk(tmp_path / "cozmo.xapk"), dest=dest,
-                                 progress=lambda stage, fraction: stages.add(stage))
+    manifest = prepare(xapk(tmp_path / "cozmo.xapk"), dest=dest,
+                       progress=lambda stage, fraction: stages.add(stage))
     assert (manifest.version_code, manifest.version_name) == (1204, "3.4.0")
     assert manifest.signer_sha256 == hashlib.sha256(FAKE_CERT).hexdigest()
     assert manifest.counts == {"animations": 1, "animation_groups": 1, "animation_triggers": 1,
@@ -128,38 +136,38 @@ def test_prepare_from_apk_and_obb(tmp_path):
     obb = tmp_path / "main.1204.com.anki.cozmo.obb"
     obb.write_bytes(obb_bytes())
     with pytest.raises(resources.ResourceError, match="OBB"):
-        resources.prepare(apk, dest=tmp_path / "a")
-    manifest = resources.prepare(apk, obb=obb, dest=tmp_path / "a")
+        prepare(apk, dest=tmp_path / "a")
+    manifest = prepare(apk, obb=obb, dest=tmp_path / "a")
     assert manifest.version_code == 1204 and manifest.apk_sha256 == hashlib.sha256(apk.read_bytes()).hexdigest()
 
 
 def test_prepare_from_obb_alone(tmp_path):
     obb = tmp_path / "main.1204.com.anki.cozmo.obb"
     obb.write_bytes(obb_bytes())
-    manifest = resources.prepare(obb, dest=tmp_path / "a")
+    manifest = prepare(obb, dest=tmp_path / "a")
     assert manifest.signer_sha256 is None and manifest.apk_sha256 is None
     renamed = tmp_path / "cozmo.obb"
     renamed.write_bytes(obb_bytes())
     with pytest.raises(resources.ResourceError, match="version"):
-        resources.prepare(renamed, dest=tmp_path / "b")
-    manifest = resources.prepare(renamed, dest=tmp_path / "b", allow_other_version=True)
+        prepare(renamed, dest=tmp_path / "b")
+    manifest = prepare(renamed, dest=tmp_path / "b", allow_other_version=True)
     assert manifest.version_code is None and manifest.warnings
 
 
 def test_other_version_and_package(tmp_path):
     with pytest.raises(resources.ResourceError, match="1203"):
-        resources.prepare(xapk(tmp_path / "old.xapk", version_code="1203"), dest=tmp_path / "a")
-    manifest = resources.prepare(tmp_path / "old.xapk", dest=tmp_path / "a", allow_other_version=True)
+        prepare(xapk(tmp_path / "old.xapk", version_code="1203"), dest=tmp_path / "a")
+    manifest = prepare(tmp_path / "old.xapk", dest=tmp_path / "a", allow_other_version=True)
     assert manifest.version_code == 1203 and any("1203" in w for w in manifest.warnings)
     with pytest.raises(resources.ResourceError, match="not the Cozmo application"):
-        resources.prepare(xapk(tmp_path / "other.xapk", package="com.example"), dest=tmp_path / "b")
+        prepare(xapk(tmp_path / "other.xapk", package="com.example"), dest=tmp_path / "b")
 
 
 def test_other_signer(tmp_path):
     other = xapk(tmp_path / "resigned.xapk", cert=bytes.fromhex("3003020102"))
     with pytest.raises(resources.ResourceError, match="Anki"):
-        resources.prepare(other, dest=tmp_path / "a")
-    manifest = resources.prepare(other, dest=tmp_path / "a", allow_other_signer=True)
+        prepare(other, dest=tmp_path / "a")
+    manifest = prepare(other, dest=tmp_path / "a", allow_other_signer=True)
     assert any("Anki" in w for w in manifest.warnings)
 
 
@@ -170,7 +178,7 @@ def test_other_signer(tmp_path):
 def test_unsafe_paths_are_rejected(tmp_path, name):
     source = xapk(tmp_path / "bad.xapk", obb=obb_bytes({name: b"x"}))
     with pytest.raises(resources.ResourceError, match="Unsafe path"):
-        resources.prepare(source, dest=tmp_path / "out" / "assets")
+        prepare(source, dest=tmp_path / "out" / "assets")
     assert not (tmp_path / "evil.txt").exists() and not (tmp_path / "out" / "assets").exists()
     assert not list((tmp_path / "out").glob(".assets.*"))
 
@@ -178,58 +186,107 @@ def test_unsafe_paths_are_rejected(tmp_path, name):
 def test_links_are_rejected(tmp_path):
     source = xapk(tmp_path / "bad.xapk", obb=obb_bytes(symlinks=["assets/cozmo_resources/link"]))
     with pytest.raises(resources.ResourceError, match="Links"):
-        resources.prepare(source, dest=tmp_path / "a")
+        prepare(source, dest=tmp_path / "a")
 
 
 def test_size_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(resources, "MAX_EXTRACTED_BYTES", 100)
     with pytest.raises(resources.ResourceError, match="more than"):
-        resources.prepare(xapk(tmp_path / "c.xapk"), dest=tmp_path / "a")
+        prepare(xapk(tmp_path / "c.xapk"), dest=tmp_path / "a")
 
 
 def test_unusable_inputs(tmp_path):
     truncated = tmp_path / "truncated.xapk"
     truncated.write_bytes(xapk(tmp_path / "ok.xapk").read_bytes()[:2000])
     with pytest.raises(resources.ResourceError):
-        resources.prepare(truncated, dest=tmp_path / "a")
+        prepare(truncated, dest=tmp_path / "a")
     other = tmp_path / "other.zip"
     other.write_bytes(zip_bytes({"readme.txt": "hello"}))
     with pytest.raises(resources.ResourceError, match="neither"):
-        resources.prepare(other, dest=tmp_path / "a")
+        prepare(other, dest=tmp_path / "a")
     incomplete = tmp_path / "main.1204.com.anki.cozmo.obb"
     incomplete.write_bytes(zip_bytes({"assets/resources.txt": "x"}))
     with pytest.raises(resources.ResourceError, match="missing"):
-        resources.prepare(incomplete, dest=tmp_path / "a")
+        prepare(incomplete, dest=tmp_path / "a")
     assert not (tmp_path / "a").exists()
 
 
 def test_existing_resources_need_force(tmp_path):
     dest = tmp_path / "assets"
     source = xapk(tmp_path / "c.xapk")
-    resources.prepare(source, dest=dest)
+    prepare(source, dest=dest)
     (dest / "cozmo_resources" / "stale.txt").write_text("old")
     with pytest.raises(resources.ResourceError, match="already prepared"):
-        resources.prepare(source, dest=dest)
-    resources.prepare(source, dest=dest, force=True, include_firmware=True)
+        prepare(source, dest=dest)
+    prepare(source, dest=dest, force=True, include_firmware=True)
     assert not (dest / "cozmo_resources" / "stale.txt").exists()
     assert (dest / "cozmo_resources/config/engine/firmware_1/cozmo.safe").read_bytes() == b"firmware"
     other = tmp_path / "busy"
     other.mkdir()
     (other / "notes.txt").write_text("mine")
     with pytest.raises(resources.ResourceError, match="not empty"):
-        resources.prepare(source, dest=other)
+        prepare(source, dest=other)
 
 
 def test_verify_detects_changes(tmp_path):
     dest = tmp_path / "assets"
     assert resources.verify(dest) == ["No resources in {}.".format(dest)]
-    resources.prepare(xapk(tmp_path / "c.xapk"), dest=dest)
+    prepare(xapk(tmp_path / "c.xapk"), dest=dest)
     (dest / "cozmo_resources/config/cozmo_anim.fbs").write_text("changed")
     assert resources.verify(dest) == ["File contents differ from the manifest."]
     (dest / "cozmo_resources/assets/animations/anim_a.bin").unlink()
     assert resources.verify(dest) == ["animations: 0 (manifest: 1)"]
     (dest / resources.MANIFEST_NAME).unlink()
     assert "older tool" in resources.verify(dest)[0]
+
+
+@pytest.mark.parametrize("mismatch", ["APK", "OBB"])
+def test_checksum_mismatch_is_refused(tmp_path, monkeypatch, mismatch):
+    apk = tmp_path / "cozmo.apk"
+    apk.write_bytes(apk_bytes())
+    obb = tmp_path / "main.1204.com.anki.cozmo.obb"
+    obb.write_bytes(obb_bytes())
+    # Only the package under test differs from the reference.
+    if mismatch != "APK":
+        monkeypatch.setattr(resources, "REFERENCE_APK_SHA256", hashlib.sha256(apk.read_bytes()).hexdigest())
+    if mismatch != "OBB":
+        monkeypatch.setattr(resources, "REFERENCE_OBB_SHA256", hashlib.sha256(obb.read_bytes()).hexdigest())
+    dest = tmp_path / "assets"
+    with pytest.raises(resources.ResourceError, match="{} differs".format(mismatch)):
+        resources.prepare(apk, obb=obb, dest=dest)
+    assert not dest.exists() and not list(tmp_path.glob(".assets.*"))
+    manifest = resources.prepare(apk, obb=obb, dest=dest, allow_unverified=True)
+    assert any("{} differs".format(mismatch) in w for w in manifest.warnings)
+
+
+def test_reference_checksums_need_no_option(tmp_path, monkeypatch):
+    obb = tmp_path / "main.1204.com.anki.cozmo.obb"
+    obb.write_bytes(obb_bytes())
+    monkeypatch.setattr(resources, "REFERENCE_OBB_SHA256", hashlib.sha256(obb.read_bytes()).hexdigest())
+    manifest = resources.prepare(obb, dest=tmp_path / "a")
+    assert not any("differs" in w for w in manifest.warnings)
+
+
+def test_other_options_do_not_allow_unverified(tmp_path):
+    with pytest.raises(resources.ResourceError, match="differs"):
+        resources.prepare(xapk(tmp_path / "c.xapk"), dest=tmp_path / "a", allow_other_version=True,
+                          allow_other_signer=True)
+
+
+@pytest.mark.parametrize("flag", [False, True])
+def test_command_line_allow_unverified(tmp_path, monkeypatch, flag):
+    path = Path(__file__).resolve().parents[2] / "tools" / "pycozmo_resources.py"
+    spec = importlib.util.spec_from_file_location("resources_tool", path)
+    assert spec is not None and spec.loader is not None
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    source = xapk(tmp_path / "c.xapk")
+    argv = ["pycozmo_resources.py", "--dest", str(tmp_path / "a"), "prepare", str(source)]
+    monkeypatch.setattr("sys.argv", argv + (["--allow-unverified"] if flag else []))
+    with pytest.raises(SystemExit) as e:
+        tool.main()
+    assert e.value.code == (0 if flag else 2)
+    assert (tmp_path / "a" / "resources.txt").exists() is flag
 
 
 def test_audio_dir_accepts_former_layout(tmp_path):
