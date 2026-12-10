@@ -279,6 +279,60 @@ class TestNonFiniteFailSafe(unittest.TestCase):
                 self.assertEqual(r.step(*turn_args), [("stop",), ("done", "stuck")])
                 self.assertEqual(r.step(-60.0, 0.0, 0.0, False, 4.0, True), [])
 
+    def test_invalid_observe_blocks_can_turn_and_recovers_on_valid_observe(self):
+        for bad in self.NON_FINITE:
+            t = TableMemory()
+            t.observe(0.0, 0.0, 0.0, 1, 0, 0.0)
+            self.assertTrue(t.can_turn(0.0, 0.0, 1, 0.0))
+
+            for args in (
+                (bad, 0.0, 0.0, 1, 0, 1.0),
+                (0.0, bad, 0.0, 1, 0, 1.0),
+                (0.0, 0.0, bad, 1, 0, 1.0),
+                (0.0, 0.0, 0.0, 1, 0, bad),
+            ):
+                t.observe(*args)
+                self.assertEqual(len(t.poses), 1)
+                self.assertEqual(t.edge_distance(0.0, 0.0, 1, 1.0), 0.0)
+                self.assertFalse(t.can_turn(0.0, 0.0, 1, 1.0))
+                self.assertEqual(t.clear_ahead(0.0, 0.0, 0.0, 1, 1.0), 0.0)
+                self.assertEqual(t.backup_room(0.0, 0.0, 0.0, 1), 0.0)
+
+                # Recover with a valid stationary observation.
+                t.observe(0.0, 0.0, 0.0, 1, 0, 2.0)
+                self.assertTrue(t.can_turn(0.0, 0.0, 1, 2.0))
+                self.assertEqual(t.clear_ahead(0.0, 0.0, 0.0, 1, 2.0), 300.0)
+
+            # Fresh memory receiving an invalid observation must also block turning.
+            fresh = TableMemory()
+            fresh.observe(0.0, 0.0, bad, 2, 0, 1.0)
+            self.assertIsNone(fresh.origin)
+            self.assertFalse(fresh.can_turn(0.0, 0.0, 2, 1.0))
+
+    def test_malformed_stored_edge_gives_zero_clearance(self):
+        for bad in self.NON_FINITE:
+            for malformed in (
+                (1000.0, 0.0, 0.0, bad),
+                (bad, 0.0, 0.0, 0.0),
+                (1000.0, bad, 0.0, 0.0),
+                (1000.0, 0.0, bad, 0.0),
+            ):
+                t = TableMemory()
+                t.note_pose(0.0, 0.0, 0.0, 1)
+                t.edges.append(malformed)
+                self.assertEqual(t.edge_distance(0.0, 0.0, 1, 0.0), 0.0)
+                self.assertFalse(t.can_turn(0.0, 0.0, 1, 0.0))
+                self.assertEqual(t.clear_ahead(0.0, 0.0, 0.0, 1, 0.0), 0.0)
+
+    def test_cliff_retreat_stops_on_travel_or_time_overflow(self):
+        r = CliffRetreat(-1.7e308, 0.0, 0.0, 0.0, room_mm=100.0, rng=random.Random(1))
+        self.assertEqual(r.step(1.7e308, 0.0, 0.0, False, 1.0, True), [("stop",), ("done", "stuck")])
+        self.assertEqual(r.step(1.7e308, 0.0, 0.0, False, 2.0, True), [])
+
+        r_time = CliffRetreat(0.0, 0.0, 0.0, -1.7e308, room_mm=100.0, rng=random.Random(1))
+        self.assertEqual(r_time.step(-10.0, 0.0, 0.0, False, 1.7e308, True), [("stop",), ("done", "stuck")])
+        self.assertEqual(r_time.step(-10.0, 0.0, 0.0, False, 1.7e308, True), [])
+
 
 if __name__ == "__main__":
     unittest.main()
