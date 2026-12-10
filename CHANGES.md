@@ -3,6 +3,62 @@ Revision History
 
 Unreleased
 ----------
+- Sound: `AnimationController` holds a frame of sound while more than 6000 bytes wait on the robot
+    (`AnimationController.BUFFER_BYTES`). Spoken sentences still lost parts when the reports of the robot arrived late,
+    as its buffer discards what does not fit.
+- Sound: `AnimationController` keeps a lead of 7 frames instead of 14. A robot discarded most of a spoken sentence when
+    more frames of sound were queued.
+- MCP server: `turn` uses the angular speed command of the robot (`Client.turn_in_place`) and stops at the heading
+    asked, with `turned_deg` in the answer. Wheel speeds computed from the width of the robot turned it by 38 of 90
+    degrees. `camera_image` and `find_markers` wait 2 s after the camera starts, whose first images are distorted
+    (`Client.camera_settle_remaining`).
+- The backpack lights of the animation clips are lit: their components are fractions of the full intensity, which were
+    truncated to integers (`anim_encoder.AnimLight` now holds floats).
+- Orientation: an inverted robot is reported `UPSIDE_DOWN` and no longer `ON_FACE`, and without the pitch a robot with
+    its nose down is `ON_FACE` and no longer `ON_BACK`.
+- MCP server: `play_animation` drives the wheels only with `wheels` true (by default its body motion and turn-to-heading
+    keyframes are left out; with `wheels`, the checks of a drive apply and a pick up or a cliff stops it), and refuses
+    an unknown group, or a group that cannot play now, at once instead of waiting 20 s; `stop` also cancels the animation
+    and ends a drive, a turn or an animation in progress (`stopped_by` "stop"); a drive or a turn longer than the time
+    limit reports the distance or angle actually allowed (`limited_by` "time"). The `mcp` extra now requires the SDK 2.x,
+    which serves `stop` while another tool runs.
+- `Client.play_anim_group` takes `allowed_types` like `play_anim`, and returns the name of the clip that plays (None
+    when none plays).
+- The MCP server uses the memory of the table edges (pycozmo.edges): it backs up only onto floor that the robot has driven
+    over, drives forward only until a known edge, turns on the spot only clear of a known edge, and stops a backward move when
+    the floor runs out (`--no-edge-guard` turns it off). `status` reports `known_edges` and `backup_room_mm`.
+- The validation tool (tools/pycozmo_validate.py) writes on the screen of the robot what the operator has to do or to watch
+    (lift me, wake a cube, table edge, hand under me...), with the head raised so that it can be read.
+- Add an MCP server (pycozmo.mcp_server, tools/pycozmo_mcp.py, docs/specs/mcp-server.md; `pip install pycozmo[mcp]`) that
+    lets an AI assistant connect to the robot, read its state, move the head and lift, drive and turn in short bounded steps
+    that stop on a pick up or a cliff, light the backpack and the cubes, speak, play animations and get a camera image.
+- Add pycozmo.edges (docs/specs/edges.md), ported from Cozmonaute: TableMemory remembers the drops that the cliff sensor saw
+    and the floor that the robot stood on (observe, backup_room, can_turn, clear_ahead), and CliffRetreat is the reflex that
+    backs off and turns away from a drop.
+- Integrate the cube light animations and the markers in Brain: a cube that connects plays the animation `Connected`
+    (`CubeLightManager`, `Brain.play_cube_animation`); with `Brain(cli, markers=True)`, a thread (`MarkerWatcher`) looks for
+    markers in the camera images and a cube or the charger that appears posts `ObjectPositionUpdated`; a cube that moves
+    posts `CubeMoved`. The detector no longer emits warnings on a collapsed frame.
+- Declare the 13 remaining messages of the original application, which have arrays or strings (WriteBodyStorage,
+    PrintText, DataDump, TimeProfileStat, IMUDataChunk, DefaultCameraParams, CrashReport, FWVersionInfo...), read from the
+    unpacking functions of the original: a length on 1 byte for arrays and strings. All the messages of the original are now declared except FlashObjectIDs, which
+    had no visible effect on a cube.
+- Name the fields of the messages from the C# code of the application (CliffEvent, PowerState, IMURawDataChunk...), and
+    of TurnInPlace (num_half_revolutions), AppendPathSegPointTurn (use_shortest_direction), SetOrigin (timestamp,
+    pose_angle_rad), HardwareInfo (hw_version, one uint16 instead of two uint8) and FirmwareSignature (robot_id). The
+    keywords unknown* of these fields no longer exist; the wire format is the same. IMUDataChunk and IMUTemperature hold
+    floats.
+- Declare 51 messages of the original application that PyCozmo did not (docs/specs/protocol-gaps.md): commands of the
+    robot (TurnInPlaceAtAngularSpeed, IMURequest, SetCliffDetectThreshold, EnableMotorPower, EnableBraceWhenFalling,
+    the factory and test ones...) and messages from the robot (IMURawDataChunk, CliffEvent, MotorAutoEnabled,
+    RobotStopped...), with the layout of the original; the fields are named only where the name of the message says
+    what they are. A packet with one of these numbers is now decoded instead of being an UnknownCommand. The messages
+    of the group factory must not be sent. Add a reference of the numbers, names and sizes with a test.
+- Add pycozmo.markers (docs/specs/markers.md): recognize the markers of Cozmo (faces of the cubes, charger, custom
+    object markers) in an image, with MarkerDetector, and estimate_marker_pose (sizes of the cube and charger markers
+    included); tools/pycozmo_markers_eval.py measures it on synthetic images. The library of symbols is read from the
+    engine library of the APK by pycozmo_resources.py prepare (3.4.0 only; a warning when it is not available) and kept
+    in the resources of the user as cozmo_resources/config/engine/vision/markers.npz.
 - Add the SetCubeGamma command (0x0c) and send it from Client.set_cube_lights before the first lights of a cube, and
     again after the cube connects again, as the original application does (without it white shows as yellow and
     red). New parameter gamma (default CUBE_GAMMA, None to not send it).

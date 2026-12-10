@@ -53,7 +53,8 @@ from pycozmo import anim, anim_encoder as ae, event, protocol_encoder as pe, rob
 
 ALL_TESTS = (
     "event", "head", "lift", "body", "arcs", "face", "sound", "clip", "needs", "mood", "select", "react", "brain",
-    "brainreact", "cubelights")
+    "brainreact", "cubelights", "markers", "protocol", "wheels", "cliff", "cliffthreshold", "turn",
+    "braincubes", "edges")
 
 
 class State:
@@ -102,6 +103,44 @@ def ask_number(question):
         return float(answer) if answer else None
     except ValueError:
         return None
+
+
+#: Whether the head was raised for the screen (it is lowered again when the screen is cleared).
+SCREEN = {"head_up": False}
+
+
+def announce(cli, *lines, head=True):
+    """
+    Write short lines on the screen of the robot (up to 3, about 14 characters each): what the operator has to do
+    or to watch. The head is raised once so that the screen can be read. It never fails a test.
+    """
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+        if head and not SCREEN["head_up"]:
+            cli.set_head_angle(math.radians(35.0))
+            time.sleep(1.5)
+            SCREEN["head_up"] = True
+        lines = lines[:3]
+        size = 14 if len(lines) == 1 else (11 if len(lines) == 2 else 9)
+        try:
+            font = ImageFont.load_default(size=size)
+        except TypeError:                      # Pillow before 10.1 has a single size
+            font = ImageFont.load_default()
+        image = Image.new("1", (128, 32), 0)
+        draw = ImageDraw.Draw(image)
+        for n, line in enumerate(lines):
+            draw.text((2, n * (32 // len(lines))), str(line), fill=1, font=font)
+        cli.display_image(image)
+    except Exception as e:
+        print("   (screen: {})".format(e))
+
+
+def announce_clear(cli):
+    SCREEN["head_up"] = False
+    try:
+        cli.clear_screen()
+    except Exception:
+        pass
 
 
 def play(cli, clip=None, name="validation", ppclip=None, timeout=15.0):
@@ -350,6 +389,7 @@ def test_react(cli, state, report, ctx):
 
     cli.add_handler(event.EvtRobotPickedUpChange, on_picked_up)
     print("Lift the robot (and put it down) within 20 s.")
+    announce(cli, "LIFT ME", "within 20 s")
     deadline = time.monotonic() + 20.0
     while not seen and time.monotonic() < deadline:
         time.sleep(0.1)
@@ -366,6 +406,7 @@ def test_cubelights(cli, state, report, ctx):
     """ Play animations of the cube lights on a cube; the packets are checked here, the look by the operator. """
     from pycozmo import cube_lights
     print("\ncubelights: animations on a cube (wake the cube by moving or tapping it; no movement of the robot)")
+    announce(cli, "WAKE A CUBE", "move or tap it")
     animations = cube_lights.load_cube_light_animations(str(ctx["root"]))
     cube_types = {pycozmo.protocol_encoder.ObjectType.Block_LIGHTCUBE1,
                   pycozmo.protocol_encoder.ObjectType.Block_LIGHTCUBE2,
@@ -403,6 +444,7 @@ def test_cubelights(cli, state, report, ctx):
         order = ("flash", "speedTapWin", "dancing_01", "pyramidFlourish", "wakeUp")
         for name in order:
             print("   playing {}".format(name))
+            announce(cli, "WATCH THE CUBE", name)
             finished = threading.Event()
             player.play(animations[name], on_finished=finished.set)
             end = time.monotonic() + 8.0
@@ -418,7 +460,7 @@ def test_cubelights(cli, state, report, ctx):
                look="to confirm by the operator")
 
 
-def _make_brain(cli, ctx):
+def _make_brain(cli, ctx, **kwargs):
     """ Create a brain on the prepared resources. """
     import tempfile
     from pycozmo import brain as brain_module
@@ -427,7 +469,7 @@ def _make_brain(cli, ctx):
         previous = os.environ.get("PYCOZMO_DIR")
         os.environ["PYCOZMO_DIR"] = tmp
         try:
-            return brain_module.Brain(cli)
+            return brain_module.Brain(cli, **kwargs)
         finally:
             if previous is None:
                 del os.environ["PYCOZMO_DIR"]
@@ -450,12 +492,358 @@ def test_brainreact(cli, state, report, ctx):
     brain.start()
     try:
         print("Lift the robot (and put it down) within 20 s.")
+        announce(cli, "LIFT ME", "within 20 s")
         deadline = time.monotonic() + 20.0
         while "ReactToPickup" not in seen and time.monotonic() < deadline:
             time.sleep(0.1)
     finally:
         brain.stop()
     report.add("brainreact", "PASS" if "ReactToPickup" in seen else "FAIL", behaviors=seen)
+
+
+def test_markers(cli, state, report, ctx):
+    """ Recognize the markers of the cubes and of the charger in the images of the robot camera. """
+    import collections
+    import numpy as np
+    from pycozmo import markers
+    print("\nmarkers: recognition of the markers in the camera images (put a cube in front of the robot)")
+    announce(cli, "SHOW ME A CUBE", "15 cm in front")
+    try:
+        library = markers.load_marker_library(str(ctx["root"]))
+    except FileNotFoundError:
+        report.add("markers", "SKIP", detail="no marker library in the resources: prepare them from the APK")
+        return
+    detector = markers.MarkerDetector(library)
+    frames: list[tuple[float, Any]] = []
+
+    def on_image(_cli, image):
+        if len(frames) < 10 and (not frames or time.monotonic() - frames[-1][0] > 0.3):
+            frames.append((time.monotonic(), np.asarray(image.convert("L"))))
+
+    cli.set_head_angle(0.0)
+    time.sleep(1.0)
+    cli.add_handler(event.EvtNewRawCameraImage, on_image)
+    cli.enable_camera(True, color=False)
+    deadline = time.monotonic() + 15.0
+    while len(frames) < 10 and time.monotonic() < deadline:
+        time.sleep(0.1)
+    cli.del_handler(event.EvtNewRawCameraImage, on_image)
+    cli.enable_camera(False)
+    if not frames:
+        report.add("markers", "FAIL", detail="no image")
+        return
+    counts: collections.Counter = collections.Counter()
+    with_marker = 0
+    started = time.monotonic()
+    for _, gray in frames:
+        found = detector.detect(gray)
+        with_marker += bool(found)
+        counts.update(m.name for m in found)
+    per_frame = (time.monotonic() - started) / len(frames)
+    for name, count in counts.most_common():
+        print("   {} in {} of {} images".format(name, count, len(frames)))
+    report.add("markers", "PASS" if with_marker * 2 >= len(frames) else "FAIL", images=len(frames),
+               with_marker=with_marker, seconds_per_image=round(per_frame, 2), markers=dict(counts))
+
+
+def test_protocol(cli, state, report, ctx):
+    """ Listen for the messages of the original application that PyCozmo now declares, and ask for IMU data. """
+    import collections
+    from pycozmo import protocol_base
+    from pycozmo import protocol_encoder as pe
+    print("\nprotocol: messages of the original application (lift the robot and put it back within 20 s)")
+    announce(cli, "LIFT ME", "then put me back")
+    names = ("IMURawDataChunk", "CliffEvent", "PotentialCliff", "MotorAutoEnabled", "RobotStopped", "RobotErrorReport",
+             "IMUTemperature",
+             "MainCycleTimeError", "FactoryTestParameter", "WiFiFlashID", "RampTraverseStart", "RampTraverseComplete",
+             "BridgeTraverseStart", "BridgeTraverseComplete", "PrintText", "GoalPose", "DataDump", "TimeProfileStat",
+             "IMUDataChunk", "DefaultCameraParams", "CrashReport", "FWVersionInfo")
+    seen: collections.Counter = collections.Counter()
+    examples: dict[str, str] = {}
+    unknown: collections.Counter = collections.Counter()
+    unknown_sizes: dict[int, set] = collections.defaultdict(set)
+
+    def make(name):
+        def handler(_cli, pkt):
+            seen[name] += 1
+            examples.setdefault(name, repr(pkt))
+        return handler
+
+    def on_unknown(_cli, pkt):
+        unknown[pkt.id] += 1
+        unknown_sizes[pkt.id].add(len(pkt.data))
+
+    handlers = [(getattr(pe, n), make(n)) for n in names]
+    handlers += [(protocol_base.UnknownCommand, on_unknown), (protocol_base.UnknownEvent, on_unknown)]
+    for cls, handler in handlers:
+        cli.add_handler(cls, handler)
+    try:
+        cli.conn.send(pe.IMURequest(length_ms=500))
+        time.sleep(1.5)
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            time.sleep(0.2)
+    finally:
+        for cls, handler in handlers:
+            cli.del_handler(cls, handler)
+    for name, count in sorted(seen.items()):
+        print("   {} x{}: {}".format(name, count, examples[name]))
+    for number, count in sorted(unknown.items()):
+        print("   not declared 0x{:02x} x{} sizes {}".format(number, count, sorted(unknown_sizes[number])))
+    # IMURequest must give a stream of IMURawDataChunk: 500 ms at about 180 per second.
+    report.add("protocol", "PASS" if seen["IMURawDataChunk"] >= 50 else "FAIL", declared_seen=dict(seen),
+               not_declared={hex(k): v for k, v in unknown.items()})
+
+
+def test_wheels(cli, state, report, ctx):
+    """ TurnInPlaceAtAngularSpeed (0x3a): turn on the spot at a given angular speed, 3 s at 0.5 rad/s. """
+    from pycozmo import protocol_encoder as pe
+    print("\nwheels: TurnInPlaceAtAngularSpeed, 0.5 rad/s for 3 s (put Cozmo on the floor with 30 cm free around it)")
+    announce(cli, "ON THE FLOOR", "30 cm free", "I will turn")
+    if not wheels_allowed(report, "wheels"):
+        return
+    input("  Press Enter to start.")
+    t0 = time.monotonic()
+    first = state.last()
+    try:
+        while time.monotonic() - t0 < 3.0:
+            cli.conn.send(pe.TurnInPlaceAtAngularSpeed(speed_rad_per_sec=0.5, accel_rad_per_sec2=0.0))
+            time.sleep(0.1)
+    finally:
+        cli.stop_all_motors()
+    time.sleep(1.0)
+    last = state.last()
+    turned = None
+    if first and last:
+        turned = math.degrees(last[3] - first[3])
+    peak = max((abs(s[6]) + abs(s[7]) for s in state.since(t0)), default=0.0)
+    print("   heading change {} deg, peak wheel speed sum {:.0f} mm/s".format(
+        None if turned is None else round(turned), peak))
+    floor = ask_number("  Heading change measured on the floor, in degrees?")
+    report.add("wheels", "MEASURED", odometry_deg=None if turned is None else round(turned), floor_deg=floor,
+               expected_deg=round(math.degrees(0.5 * 3.0)), peak_wheel_sum_mmps=round(peak))
+
+
+def test_cliff(cli, state, report, ctx):
+    """ Messages sent when the floor disappears under a driving robot: drive slowly while it is held in the air. """
+    import collections
+    from pycozmo import protocol_encoder as pe
+    print("\ncliff: Cozmo drives at 20 mm/s for 15 s. HOLD IT in your hand, wheels free, then lift it from the floor")
+    announce(cli, "HOLD ME", "in your hand", "I will roll")
+    print("  and put it back (or hold it over a table edge). Keep your hand under it.")
+    if not ask("Ready, holding the robot above the floor?", False):
+        report.add("cliff", "SKIP", detail="not confirmed")
+        return
+    seen: collections.Counter = collections.Counter()
+    examples: dict[str, str] = {}
+    names = ("CliffEvent", "PotentialCliff", "RobotStopped", "MotorAutoEnabled", "RobotErrorReport")
+
+    def make(name):
+        def handler(_cli, pkt):
+            seen[name] += 1
+            examples.setdefault(name, repr(pkt))
+        return handler
+
+    handlers = [(getattr(pe, n), make(n)) for n in names]
+    for cls, handler in handlers:
+        cli.add_handler(cls, handler)
+    try:
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 15.0:
+            cli.drive_wheels(20.0, 20.0)
+            time.sleep(0.1)
+    finally:
+        cli.stop_all_motors()
+        for cls, handler in handlers:
+            cli.del_handler(cls, handler)
+    for name, count in sorted(seen.items()):
+        print("   {} x{}: {}".format(name, count, examples[name]))
+    report.add("cliff", "MEASURED", seen=dict(seen))
+
+
+def test_cliffthreshold(cli, state, report, ctx):
+    """ SetCliffDetectThreshold (0x54): change the threshold and watch the cliff flag and the raw cliff values. """
+    from pycozmo import protocol_encoder as pe, robot as rb
+    announce(cli, "ON THE FLOOR", "at rest")
+    print("\ncliffthreshold: robot at rest on the floor, not moving. The threshold stays set until the robot is")
+    print("  restarted (take it off the charger or switch it off and on afterwards).")
+    if not ask("Is Cozmo resting on the floor, on a light surface, not on the charger?", False):
+        report.add("cliffthreshold", "SKIP", detail="not confirmed")
+        return
+    latest: dict = {}
+
+    def on_state(_cli, pkt):
+        latest["flag"] = bool(pkt.status & rb.RobotStatusFlag.CLIFF_DETECTED)
+        latest["raw"] = list(pkt.cliff_data_raw)
+
+    cli.add_handler(pe.RobotState, on_state)
+    results: dict = {}
+    try:
+        time.sleep(1.0)
+        print("   at start: {}".format(latest))
+        results["start"] = dict(latest)
+        for threshold in (0, 100, 300, 600, 1000, 1500, 2500, 4000, 0):
+            cli.conn.send(pe.SetCliffDetectThreshold(threshold=threshold))
+            time.sleep(1.5)
+            print("   threshold {:5d}: {}".format(threshold, latest))
+            results[threshold] = dict(latest)
+    finally:
+        cli.del_handler(pe.RobotState, on_state)
+    report.add("cliffthreshold", "MEASURED", results={str(k): v for k, v in results.items()})
+
+
+def test_turn(cli, state, report, ctx):
+    """ TurnInPlace (0x39): relative turn of 90 degrees, then with one half revolution more. """
+    from pycozmo import protocol_encoder as pe
+    print("\nturn: TurnInPlace 90 degrees, with num_half_revolutions 0 then 1 (30 cm free around Cozmo)")
+    announce(cli, "ON THE FLOOR", "30 cm free", "I will turn")
+    if not wheels_allowed(report, "turn"):
+        return
+    results = {}
+    for halves in (0, 1):
+        input("  Press Enter for the turn with num_half_revolutions={}.".format(halves))
+        first = state.last()
+        cli.conn.send(pe.TurnInPlace(angle_rad=math.pi / 2, speed_rad_per_sec=1.0, accel_rad_per_sec2=3.0,
+                                     angle_tolerance_rad=0.05, num_half_revolutions=halves, is_absolute=False,
+                                     action_id=1))
+        time.sleep(6.0)
+        cli.stop_all_motors()
+        time.sleep(0.5)
+        last = state.last()
+        turned = math.degrees(last[3] - first[3]) if first and last else None
+        floor = ask_number("  Turn seen on the floor, in degrees?")
+        print("   odometry {} deg".format(None if turned is None else round(turned)))
+        results[halves] = dict(odometry_deg=None if turned is None else round(turned), floor_deg=floor)
+    report.add("turn", "MEASURED", results={str(k): v for k, v in results.items()})
+
+
+def test_braincubes(cli, state, report, ctx):
+    """ The brain plays the light animations on a cube that connects, reacts to a cube that moves and sees. """
+    print("\nbraincubes: Brain(markers=True) with a cube (the packets are checked here, the lights by the operator)")
+    brain = _make_brain(cli, ctx, markers=True)
+    seen = []
+    original = brain.activate_behavior
+
+    def spy(behavior_id, *args, **kwargs):
+        seen.append(behavior_id)
+        original(behavior_id, *args, **kwargs)
+
+    brain.activate_behavior = spy
+    cube_types = {pycozmo.protocol_encoder.ObjectType.Block_LIGHTCUBE1,
+                  pycozmo.protocol_encoder.ObjectType.Block_LIGHTCUBE2,
+                  pycozmo.protocol_encoder.ObjectType.Block_LIGHTCUBE3}
+    brain.start()
+    markers_seen: set[str] = set()
+    try:
+        print("  Wake a cube (move or tap it); it connects by itself.")
+        announce(cli, "WAKE A CUBE", "move or tap it")
+        deadline = time.monotonic() + 30.0
+        factory_id = None
+        while factory_id is None and time.monotonic() < deadline:
+            factory_id = next((i for i, o in list(cli.available_objects.items()) if o.object_type in cube_types), None)
+            time.sleep(0.1)
+        if factory_id is None:
+            report.add("braincubes", "FAIL", detail="no cube found within 30 s")
+            return
+        cli.set_object_connection(factory_id)
+        deadline = time.monotonic() + 10.0
+        while not brain.cube_lights.object_ids and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if not brain.cube_lights.object_ids:
+            report.add("braincubes", "FAIL", detail="the cube did not connect")
+            return
+        print("  Cube connected: the 'Connected' animation plays (watch the cube).")
+        announce(cli, "WATCH THE CUBE", "animations play")
+        time.sleep(4.0)
+        for name in ("Flash", "Dance_01"):
+            print("  play_cube_animation({!r}): {} cube(s)".format(name, brain.play_cube_animation(name)))
+            time.sleep(4.0)
+        print("  Now MOVE the cube, then hold it 15 cm in front of the camera, for 25 s.")
+        announce(cli, "MOVE THE CUBE", "then show it to me", "15 cm, 25 s")
+        deadline = time.monotonic() + 25.0
+        while time.monotonic() < deadline:
+            markers_seen.update(m.name for m in list(brain.visible_markers))
+            time.sleep(0.2)
+    finally:
+        brain.stop()
+    watcher = brain.marker_watcher
+    images = (watcher.submitted, watcher.processed) if watcher is not None else (None, None)
+    print("   images submitted/processed: {}/{}; markers seen: {}; behaviors run: {}".format(
+        images[0], images[1], sorted(markers_seen), seen))
+    report.add("braincubes", "MEASURED", cubes=len(brain.cube_lights.object_ids), markers=sorted(markers_seen),
+               images_submitted=images[0], images_processed=images[1], behaviors=seen,
+               look="the cube animations are to confirm by the operator")
+
+
+def test_edges(cli, state, report, ctx):
+    """ The table edge: drive slowly at it, note the drop, then retreat with CliffRetreat (a hand under the robot). """
+    from pycozmo import edges
+    print("\nedges: the robot drives at 15 mm/s toward the edge of the table, stops at the drop and backs away")
+    announce(cli, "TABLE EDGE 15 cm", "HAND UNDER ME")
+    print("  Put Cozmo on a table, about 15 cm from the edge, facing it, with the edge clear in front.")
+    print("  Keep a hand ready under the robot. The test stops at the first drop and moves only a few centimeters.")
+    if not ask("Is Cozmo on the table facing the edge, 15 cm away, with a hand ready?", False):
+        report.add("edges", "SKIP", detail="not confirmed")
+        return
+    memory = edges.TableMemory()
+
+    def on_state(_cli, *_):
+        pose = cli.pose
+        memory.observe(pose.position.x, pose.position.y, pose.rotation.angle_z.radians, pose.origin_id,
+                       cli.robot_status, time.monotonic())
+
+    handler = cli.add_handler(event.EvtRobotStateUpdated, on_state)
+    cliff = int(robot.RobotStatusFlag.CLIFF_DETECTED)
+    outcome = None
+    try:
+        time.sleep(1.0)
+        start = cli.pose
+        deadline = time.monotonic() + 12.0
+        cli.drive_wheels(15.0, 15.0)
+        while time.monotonic() < deadline and not cli.robot_status & cliff:
+            time.sleep(0.02)
+        cli.stop_all_motors()
+        saw = bool(cli.robot_status & cliff)
+        pose = cli.pose
+        travelled = math.hypot(pose.position.x - start.position.x, pose.position.y - start.position.y)
+        time.sleep(0.5)
+        heading = pose.rotation.angle_z.radians
+        origin = pose.origin_id
+        now = time.monotonic()
+        print("   drop seen: {}, travelled {:.0f} mm, edges noted: {}, poses recorded: {}".format(
+            saw, travelled, len(memory.edges_known(origin, now)), len(memory.poses)))
+        print("   backup room {:.0f} mm, can turn here: {}".format(
+            memory.backup_room(pose.position.x, pose.position.y, heading, origin),
+            memory.can_turn(pose.position.x, pose.position.y, origin, now)))
+        if saw:
+            retreat = edges.CliffRetreat(pose.position.x, pose.position.y, heading, time.monotonic(),
+                                         memory.backup_room(pose.position.x, pose.position.y, heading, origin,
+                                                            edges.CliffRetreat.BACKUP_MM))
+            commands = retreat.first()
+            end = time.monotonic() + 15.0
+            while commands is not None and time.monotonic() < end:
+                for command in commands:
+                    if command[0] == "wheels":
+                        cli.drive_wheels(command[1], command[2])
+                    elif command[0] == "stop":
+                        cli.stop_all_motors()
+                    elif command[0] == "done":
+                        outcome = command[1]
+                if outcome is not None:
+                    break
+                time.sleep(0.05)
+                pose = cli.pose
+                commands = retreat.step(
+                    pose.position.x, pose.position.y, pose.rotation.angle_z.radians,
+                    bool(cli.robot_status & cliff), time.monotonic(),
+                    memory.can_turn(pose.position.x, pose.position.y, pose.origin_id, time.monotonic()))
+            print("   retreat outcome: {}".format(outcome))
+    finally:
+        cli.stop_all_motors()
+        cli.del_handler(event.EvtRobotStateUpdated, handler)
+    # Whether the robot stayed on the table is seen by the operator, not by this tool.
+    report.add("edges", "MEASURED", drop_seen=saw, travelled_mm=round(travelled), retreat=outcome,
+               edges_noted=len(memory.edges), look="the operator confirms that the robot stayed on the table")
 
 
 def test_brain(cli, state, report, ctx):
@@ -497,6 +885,7 @@ def test_mood(cli, state, report, ctx):
     cli.add_handler(event.EvtCliffDetectedChange, on_cliff)
     before = mood.values()
     print("Lift the robot (and put it down) within 20 s; lifting it is seen as a cliff.")
+    announce(cli, "LIFT ME", "within 20 s")
     deadline = time.monotonic() + 20.0
     while not seen and time.monotonic() < deadline:
         time.sleep(0.1)
@@ -557,7 +946,8 @@ def main():
             report.add(name, "SKIP", detail="--no-motion")
         elif name in ("face", "sound", "clip") and ctx["lib"] is None:
             report.add(name, "SKIP", detail="needs --resources and pycozmo.anim_library")
-        elif name in ("needs", "mood", "select", "react", "brain", "brainreact", "cubelights") and ctx["root"] is None:
+        elif name in ("needs", "mood", "select", "react", "brain", "brainreact", "cubelights", "markers") and (
+                ctx["root"] is None):
             report.add(name, "SKIP", detail="needs --resources")
         elif name == "sound" and not args.vgmstream:
             report.add(name, "SKIP", detail="needs --vgmstream")
@@ -574,6 +964,7 @@ def main():
         try:
             for test in tests:
                 test(cli, state, report, ctx)
+                announce_clear(cli)
         except KeyboardInterrupt:
             print("\nInterrupted.")
             report.data["interrupted"] = True
