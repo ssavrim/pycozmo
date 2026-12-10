@@ -118,6 +118,8 @@ class AnimationController:
     #: waiting on it were lost.
     STALL_TIMEOUT = 0.5
     MAX_ANIMATION_SECONDS = 20.0
+    #: Allow two buffer stalls and an additional interval for the robot's completion report.
+    PLAYBACK_GRACE_SECONDS = 3 * STALL_TIMEOUT
 
     def __init__(self, cli: "Client") -> None:
         self.cli = cli
@@ -141,10 +143,11 @@ class AnimationController:
         self.playing_animation = False
         #: True between the StartAnimation and the EndAnimation sent to the robot.
         self.streaming_animation = False
+        self._streamed_anim_id: int | None = None
         #: Frames sent when EndAnimation went out; the animation is over when the robot has played them.
         self._end_frame: int | None = None
-        #: The completion of the animation was already reported from the frame count.
-        self._completed_by_count = False
+        #: Completion was already reported from the frame count or an automatic cancellation.
+        self._completed_locally = False
         # Whether an image, displayed with display_image(), is shown. Procedural face is paused while it is.
         self.image_displayed = False
         self.last_image_pkt = protocol_encoder.DisplayImage(image=b"\x3f\x3f")
@@ -198,14 +201,16 @@ class AnimationController:
         lead = self.lead()
         if self._end_frame is not None and lead is not None and lead <= self.frames_sent - self._end_frame:
             self._end_frame = None
-            self._completed_by_count = True
-            self._finish_animation()
+            self._finish_animation(locally=True)
 
-    def _finish_animation(self):
-        self._finish_motion()
+    def _finish_animation(self, *, locally: bool = False) -> None:
+        self._completed_locally = locally
         self.playing_animation = False
         self._clear_last_image_pkt()
-        self.cli.conn.post_event(event.EvtAnimationCompleted, self.cli)
+        try:
+            self._finish_motion()
+        finally:
+            self.cli.conn.post_event(event.EvtAnimationCompleted, self.cli)
 
     def lead(self) -> int | None:
         """ Frames sent but not yet played by the robot, or None before the first report. """
@@ -264,17 +269,23 @@ class AnimationController:
         pass
 
     def _on_animation_started(self, cli: Any, pkt: protocol_encoder.AnimationStarted) -> None:
-        self.playing_animation = True
+        with self._stream_lock:
+            if self._streamed_anim_id is not None and pkt.anim_id != self._streamed_anim_id:
+                return
+            if not self._completed_locally:
+                self.playing_animation = True
 
     def _on_animation_ended(self, cli: Any, pkt: protocol_encoder.AnimationEnded) -> None:
         with self._stream_lock:
+            if self._streamed_anim_id is not None and pkt.anim_id != self._streamed_anim_id:
+                return
             if self.streaming_animation or (self._animation_deadline is not None and self._end_frame is None):
                 # The reply to a cancellation can arrive before the next animation has sent its ending frame.
                 return
             self._end_frame = None
-            if self._completed_by_count:
-                # Already reported from the frame count.
-                self._completed_by_count = False
+            if self._completed_locally:
+                if self._streamed_anim_id is None:
+                    self._completed_locally = False
                 return
             self._finish_animation()
 
@@ -325,7 +336,7 @@ class AnimationController:
                               else "The wheel animation caller exited.")
                 if reason or time.monotonic() >= self._animation_deadline:
                     logger.debug("Cancelling animation: %s", reason or "playback timed out")
-                    self.cancel_anim()
+                    self._cancel_anim(notify_completion=True)
                     return False
             return self._send_next_frame()
 
@@ -366,7 +377,8 @@ class AnimationController:
                 self._send_frame_packet(pkt)
                 if isinstance(pkt, protocol_encoder.StartAnimation):
                     self.streaming_animation = True
-                    self._completed_by_count = False
+                    self._streamed_anim_id = pkt.anim_id
+                    self._completed_locally = False
                 elif isinstance(pkt, protocol_encoder.EndAnimation):
                     self.streaming_animation = False
                     self._end_frame = self.frames_sent + 1
@@ -400,7 +412,7 @@ class AnimationController:
 
     @contextmanager
     def animation_submission(self, moves_wheels: bool, num_frames: int) -> Iterator[None]:
-        """Validate and queue a complete clip before allowing the streamer to consume it."""
+        """Validate and queue a complete clip, using its playback length in frames for the deadline."""
         with self._stream_lock:
             wheel_animation = None
             if moves_wheels:
@@ -416,9 +428,7 @@ class AnimationController:
                 raise
             self._wheel_animation = wheel_animation
             lead = self.LEAD_FRAMES + self.LEAD_SLACK
-            budget = self.MAX_ANIMATION_SECONDS
-            if moves_wheels:
-                budget = min(budget, (num_frames + lead) / robot.FRAME_RATE + self.STALL_TIMEOUT)
+            budget = (num_frames + lead) / robot.FRAME_RATE + self.PLAYBACK_GRACE_SECONDS
             self._animation_deadline = time.monotonic() + budget
 
     def _finish_motion(self) -> None:
@@ -434,12 +444,18 @@ class AnimationController:
 
     def cancel_anim(self) -> None:
         with self._stream_lock:
-            self.queue.clear()
-            self.streaming_animation = False
-            self._end_frame = None
-            try:
-                self._send_frame_packet(protocol_encoder.EndAnimation())
-            finally:
+            self._cancel_anim(notify_completion=False)
+
+    def _cancel_anim(self, *, notify_completion: bool) -> None:
+        self.queue.clear()
+        self.streaming_animation = False
+        self._end_frame = None
+        try:
+            self._send_frame_packet(protocol_encoder.EndAnimation())
+        finally:
+            if notify_completion:
+                self._finish_animation(locally=True)
+            else:
                 self._finish_motion()
 
     def enable_animations(self, enabled: bool = True) -> None:

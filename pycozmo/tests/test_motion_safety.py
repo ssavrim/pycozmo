@@ -49,7 +49,8 @@ def test_invalid_state_does_not_replace_state_or_refresh_age(client: Client, fie
 def test_invalid_motor_durations_send_no_packets(client: Client, duration: float) -> None:
     for command in (lambda: client.drive_wheels(10, 10, duration=duration),
                     lambda: client.set_head_angle(0, duration=duration),
-                    lambda: client.set_lift_height(40, duration=duration)):
+                    lambda: client.set_lift_height(40, duration=duration),
+                    lambda: client.go_to_pose(util.Pose(1, 0, 0, angle_z=util.Angle(radians=0)), timeout=duration)):
         with pytest.raises(ValueError):
             command()
     assert sent(client) == []
@@ -88,6 +89,17 @@ def test_timed_drive_clamps_speed_and_stops_when_interrupted(client: Client) -> 
     assert isinstance(stop, pe.StopAllMotors)
 
 
+def test_timed_drive_reports_duration_cap(client: Client) -> None:
+    with patch("pycozmo.client.Timer") as timer, patch("pycozmo.client.time.sleep") as sleep, \
+            patch("pycozmo.client.logger.warning") as warning:
+        client.drive_wheels(50, 50, duration=15)
+    assert timer.call_args.args[0] == 10
+    sleep.assert_called_once_with(10)
+    warning.assert_called_once()
+    assert warning.call_args.args[1:] == (15, 10)
+    assert [type(pkt) for pkt in sent(client)] == [pe.DriveWheels, pe.StopAllMotors]
+
+
 def test_expired_deadman_cannot_stop_a_newer_command(client: Client) -> None:
     def make_timer(seconds: float, callback: object) -> Mock:
         assert 0 < seconds <= 6
@@ -124,6 +136,67 @@ def test_path_handler_catches_immediate_completion_and_ignores_other_paths(clien
     line = sent(client)[1]
     assert isinstance(line, pe.AppendPathSegLine)
     assert line.to_x == 30
+    assert not client.dispatch_handlers[pe.PathFollowingEvent]
+
+
+@pytest.mark.parametrize("timeout", [None, 15.0])
+def test_longest_path_has_time_for_line_and_half_turn(client: Client, timeout: float | None) -> None:
+    # At 20 mm/s² both segments have triangular speed profiles over these distances.
+    turn_arc = math.pi * robot.TRACK_WIDTH.mm / 2
+    travel_time = 2 * math.sqrt(300 / 20) + 2 * math.sqrt(turn_arc / 20)
+    target = util.Pose(300, 0, 0, angle_z=util.Angle(radians=math.pi))
+    done = Event()
+    now = 0.0
+    path: pe.ExecutePath | None = None
+
+    def remember_path(pkt: pe.Packet) -> None:
+        nonlocal path
+        if isinstance(pkt, pe.ExecutePath):
+            path = pkt
+
+    def advance(seconds: float) -> bool:
+        nonlocal now
+        now += seconds
+        report(client)
+        if now >= travel_time:
+            assert path is not None
+            client.dispatch(pe.PathFollowingEvent, client, pe.PathFollowingEvent(
+                event_id=path.event_id, event_type=pe.PathEventType.PATH_COMPLETED))
+        return done.is_set()
+
+    send = client.conn.send
+    assert isinstance(send, Mock)
+    send.side_effect = remember_path
+    with patch("pycozmo.client.time.monotonic", side_effect=lambda: now), \
+            patch("pycozmo.client.Event", return_value=Mock(wraps=done, wait=advance)):
+        report(client)
+        if timeout is None:
+            client.go_to_pose(target)
+        else:
+            client.go_to_pose(target, timeout=timeout)
+    assert now >= travel_time
+    assert isinstance(sent(client)[-1], pe.ExecutePath)
+
+
+@pytest.mark.parametrize("stopped_by", ["host stop", "PATH_INTERRUPTED"])
+def test_path_cancellation_reports_failure_and_cleans_up(client: Client, stopped_by: str) -> None:
+    report(client)
+    target = util.Pose(25, 0, 0, angle_z=util.Angle(radians=0))
+    send = client.conn.send
+    assert isinstance(send, Mock)
+
+    def interrupt_path(pkt: pe.Packet) -> None:
+        if isinstance(pkt, pe.ExecutePath):
+            if stopped_by == "host stop":
+                client.stop_all_motors()
+            else:
+                client.dispatch(pe.PathFollowingEvent, client, pe.PathFollowingEvent(
+                    event_id=pkt.event_id, event_type=pe.PathEventType.PATH_INTERRUPTED))
+
+    send.side_effect = interrupt_path
+    with pytest.raises(exception.InvalidOperation, match="cancelled|PATH_INTERRUPTED"):
+        client.go_to_pose(target)
+    assert [type(pkt) for pkt in sent(client)[-2:]] == [pe.StopAllMotors, pe.ClearPath]
     assert not client.dispatch_handlers[pe.PathFollowingEvent]
 
 
@@ -238,10 +311,85 @@ def test_recorded_heading_animation_deadline_stops_wheels_even_with_fresh_state(
             assert controller._run_frame()
         assert any(isinstance(pkt, pe.AnimBody) and pkt.speed == 0 for pkt in sent(client))
 
-        clock.return_value = 11.0
+        clock.return_value = 12.0
         report(client)
         assert not controller._run_frame()
         assert [type(pkt) for pkt in sent(client)[-2:]] == [pe.EndAnimation, pe.StopAllMotors]
+
+
+def test_automatic_cancel_reports_completion_once_and_releases_face(client: Client) -> None:
+    controller = client.anim_controller
+    report(client)
+    client.play_anim_ppclip(anim.PreprocessedClip({0: [pe.AnimBody(speed=20)]}))
+    assert controller._run_frame()
+    start = sent(client)[-1]
+    assert isinstance(start, pe.StartAnimation)
+    controller._on_animation_started(client, pe.AnimationStarted(anim_id=start.anim_id))
+    assert controller.playing_animation
+
+    report(client, status=robot.RobotStatusFlag.CLIFF_DETECTED)
+    assert not controller._run_frame()
+    assert not controller.playing_animation
+    post = client.conn.post_event
+    assert isinstance(post, Mock)
+    post.assert_called_once_with(event.EvtAnimationCompleted, client)
+    controller._on_animation_started(client, pe.AnimationStarted(anim_id=start.anim_id))
+    assert not controller.playing_animation
+    controller._on_animation_ended(client, pe.AnimationEnded(anim_id=start.anim_id))
+    post.assert_called_once_with(event.EvtAnimationCompleted, client)
+
+    client.play_anim_ppclip(anim.PreprocessedClip())
+    assert controller._run_frame()
+    next_start = sent(client)[-1]
+    assert isinstance(next_start, pe.StartAnimation)
+    assert controller._run_frame()
+    controller._on_animation_ended(client, pe.AnimationEnded(anim_id=start.anim_id))
+    post.assert_called_once_with(event.EvtAnimationCompleted, client)
+    controller._on_animation_ended(client, pe.AnimationEnded(anim_id=next_start.anim_id))
+    assert post.call_count == 2
+
+
+@pytest.mark.parametrize("moves_wheels", [False, True])
+def test_maximum_clip_can_finish_after_playback_overhead(client: Client, moves_wheels: bool) -> None:
+    controller = client.anim_controller
+    num_frames = int(controller.MAX_ANIMATION_SECONDS * robot.FRAME_RATE)
+    last_keyframe = round((num_frames - 3) * 1000 / robot.FRAME_RATE)
+    first = pe.AnimBody(speed=20) if moves_wheels else pe.AnimHead()
+    clip = anim.PreprocessedClip({0: [first], last_keyframe: [pe.AnimHead()]})
+    with patch("pycozmo.client.time.monotonic", return_value=10.0) as clock:
+        report(client)
+        client.play_anim_ppclip(clip)
+        for frame in range(num_frames):
+            # Simulate one buffer hold before the final frame can be sent.
+            clock.return_value = 10 + frame / robot.FRAME_RATE
+            if frame == num_frames - 1:
+                clock.return_value += controller.STALL_TIMEOUT
+            report(client)
+            assert controller._run_frame()
+        assert isinstance(sent(client)[-1], pe.EndAnimation)
+        clock.return_value += (controller.LEAD_FRAMES + controller.LEAD_SLACK) / robot.FRAME_RATE
+        report(client)
+        assert controller._run_frame()
+        start = next(pkt for pkt in sent(client) if isinstance(pkt, pe.StartAnimation))
+        controller._on_animation_ended(client, pe.AnimationEnded(anim_id=start.anim_id))
+        post = client.conn.post_event
+        assert isinstance(post, Mock)
+        post.assert_called_once_with(event.EvtAnimationCompleted, client)
+
+
+def test_playback_deadline_includes_joint_movement_after_its_frame(client: Client) -> None:
+    controller = client.anim_controller
+    with patch("pycozmo.client.time.monotonic", return_value=10.0) as clock:
+        client.play_anim_ppclip(anim.PreprocessedClip({0: [pe.AnimHead(duration_ms=5000)]}))
+        for _ in range(3):
+            assert controller._run_frame()
+        start = next(pkt for pkt in sent(client) if isinstance(pkt, pe.StartAnimation))
+        clock.return_value = 15.0
+        assert controller._run_frame()
+        controller._on_animation_ended(client, pe.AnimationEnded(anim_id=start.anim_id))
+        post = client.conn.post_event
+        assert isinstance(post, Mock)
+        post.assert_called_once_with(event.EvtAnimationCompleted, client)
 
 
 def test_wheel_animation_stops_when_its_caller_exits(client: Client) -> None:

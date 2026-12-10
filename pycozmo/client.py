@@ -52,6 +52,8 @@ _MOTION_POLL_INTERVAL = 0.05
 _DRIVE_LEASE_SECONDS = 6.0  # Covers a complete bounded drive from the MCP controller.
 _MAX_MOTION_SECONDS = 10.0
 _MAX_PATH_DISTANCE_MM = 300.0
+# A 300 mm line and a half turn take about 11.5 seconds at the path segment settings.
+_MAX_PATH_SECONDS = 20.0
 _MAX_WHEEL_ACCEL = robot.MAX_WHEEL_SPEED.mmps  # Allow reaching top speed in one second.
 _MAX_TURN_SPEED = 2.0 * robot.MAX_WHEEL_SPEED.mmps / robot.TRACK_WIDTH.mm
 _MAX_JOINT_RATE = 10.0  # Matches the default speed and acceleration of the position commands.
@@ -72,10 +74,10 @@ def _finite(*values: float) -> None:
         raise ValueError("Motion values must be finite.")
 
 
-def _bounded_duration(duration: float) -> float:
+def _bounded_duration(duration: float, limit: float = _MAX_MOTION_SECONDS) -> float:
     if not math.isfinite(duration) or duration < 0:
         raise ValueError("Duration must be finite and non-negative.")
-    return min(duration, _MAX_MOTION_SECONDS)
+    return min(duration, limit)
 
 
 def _limit_rate(value: float, limit: float) -> float:
@@ -592,7 +594,10 @@ class Client(event.Dispatcher):
     def drive_wheels(self, lwheel_speed: float, rwheel_speed: float,
                      lwheel_acc: float | None = 0.0, rwheel_acc: float | None = 0.0,
                      duration: float | None = None) -> None:
-        """Drive for up to 10 seconds, or renew the six-second host deadman by issuing another command."""
+        """Drive for a timed interval capped at 10 seconds.
+
+        For continuous driving, omit the duration and reissue the command before the six-second lease expires.
+        """
         left_acc = 0.0 if lwheel_acc is None else lwheel_acc
         right_acc = 0.0 if rwheel_acc is None else rwheel_acc
         _finite(lwheel_speed, rwheel_speed, left_acc, right_acc)
@@ -602,12 +607,15 @@ class Client(event.Dispatcher):
             lwheel_accel_mmps2=_limit_rate(left_acc, _MAX_WHEEL_ACCEL),
             rwheel_accel_mmps2=_limit_rate(right_acc, _MAX_WHEEL_ACCEL))
         seconds = _bounded_duration(duration) if duration is not None else None
+        if duration is not None and seconds != duration:
+            logger.warning("Wheel drive duration of %g seconds was capped at %g seconds.", duration, seconds)
         self._drive_with_deadman(pkt, seconds, moving=bool(lwheel_speed or rwheel_speed))
 
     def turn_in_place(self, speed: util.Angle, accel: float = 10.0) -> None:
         """
         Turn on the spot at an angular speed (positive: counterclockwise) for up to six seconds.
 
+        Reissue the command before the six-second lease expires to keep turning.
         The firmware drives the treads: wheel speeds computed from the width of the robot turn it less than half as far.
         """
         _finite(speed.radians, accel)
@@ -650,9 +658,13 @@ class Client(event.Dispatcher):
             self._path_cancelled.set()
             self.conn.send(protocol_encoder.StopAllMotors())
 
-    def go_to_pose(self, pose: util.Pose, relative_to_robot: bool = False, *, timeout: float = 10.0) -> None:
-        """Move up to 300 mm with fresh robot state and a timeout of at most 10 seconds."""
-        timeout = _bounded_duration(timeout)
+    def go_to_pose(self, pose: util.Pose, relative_to_robot: bool = False, *,
+                   timeout: float = _MAX_PATH_SECONDS) -> None:
+        """Move up to 300 mm with fresh robot state and a timeout of at most 20 seconds.
+
+        Raise InvalidOperation if the path is cancelled or interrupted, or Timeout if it takes too long.
+        """
+        timeout = _bounded_duration(timeout, _MAX_PATH_SECONDS)
         _finite(*pose.position.x_y_z, *pose.rotation.q0_q1_q2_q3)
         if not self._path_lock.acquire(blocking=False):
             raise exception.InvalidOperation("A path is already in progress.")
@@ -711,6 +723,7 @@ class Client(event.Dispatcher):
 
         handler = self.add_handler(protocol_encoder.PathFollowingEvent, finish_path)
         started = False
+        completed = False
         try:
             with self._motor_lock:
                 reason = self._wheel_motion_error(current.origin_id)
@@ -733,9 +746,14 @@ class Client(event.Dispatcher):
                 if remaining <= 0:
                     raise exception.Timeout("Timed out waiting for the path to finish.")
                 done.wait(min(remaining, _MOTION_POLL_INTERVAL))
+            if self._path_cancelled.is_set():
+                raise exception.InvalidOperation("The path was cancelled.")
+            if result != protocol_encoder.PathEventType.PATH_COMPLETED:
+                raise exception.InvalidOperation(f"The path ended with {result.name}.")
+            completed = True
         finally:
             self.del_handler(protocol_encoder.PathFollowingEvent, handler)
-            if started and result != protocol_encoder.PathEventType.PATH_COMPLETED:
+            if started and not completed:
                 try:
                     self.stop_all_motors()
                 finally:
@@ -825,7 +843,7 @@ class Client(event.Dispatcher):
         logger.debug("Loaded {} in {:.02f} s.".format(fspec, time.perf_counter() - start_time))
 
     def play_anim_ppclip(self, ppclip: anim.PreprocessedClip) -> None:
-        """Play prepared tracks, including any deliberately supplied wheel keyframes, for up to 20 seconds."""
+        """Play a prepared clip of up to 20 seconds, including any supplied wheel keyframes."""
         # Send frames to the animation controller, one per 1/30 s. Keyframes whose trigger
         # times fall in the same frame share it: a frame per keyframe stretched the animation
         # and put silent frames between consecutive audio frames (choppy sound).
@@ -856,11 +874,15 @@ class Client(event.Dispatcher):
             raise ValueError(f"Animation exceeds the {max_seconds:g}-second playback limit.")
 
         moves_wheels = False
+        playback_frames = num_frames + 2
         for index, (_, _, actions) in frames.items():
             for action in actions.values():
                 if isinstance(action, (protocol_encoder.AnimHead, protocol_encoder.AnimLift)):
-                    if index / robot.FRAME_RATE + action.duration_ms / 1000 > max_seconds:
+                    end_time = index / robot.FRAME_RATE + action.duration_ms / 1000
+                    if end_time > max_seconds:
                         raise ValueError(f"Animation exceeds {max_seconds:g} seconds.")
+                    # The robot can still be executing the joint move after its keyframe has streamed.
+                    playback_frames = max(playback_frames, math.ceil(end_time * robot.FRAME_RATE) + 1)
                 if isinstance(action, protocol_encoder.TurnToRecordedHeading) or (
                         isinstance(action, protocol_encoder.AnimBody) and action.speed != 0):
                     moves_wheels = True
@@ -868,7 +890,7 @@ class Client(event.Dispatcher):
         # Older frame sinks can still accept individual frames. The built-in controller holds
         # its stream lock across cancellation and the complete submission.
         submission = getattr(self.anim_controller, "animation_submission", None)
-        with submission(moves_wheels, num_frames + 2) if submission is not None else nullcontext():
+        with submission(moves_wheels, playback_frames) if submission is not None else nullcontext():
             self.cancel_anim()
             start_pkt = protocol_encoder.StartAnimation(anim_id=self._next_anim_id)
             self.anim_controller.play_anim_frame(None, None, (start_pkt,))
