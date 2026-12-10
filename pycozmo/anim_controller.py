@@ -131,7 +131,7 @@ class AnimationController:
         self.queue = AnimationQueue()
         self._stream_lock = RLock()
         self._animation_deadline: float | None = None
-        self._wheel_animation: tuple[Thread, int] | None = None
+        self._wheel_animation: tuple[Thread | None, int | None] | None = None
         self.num_frames_played = -1
         self.num_audio_frames_played: int | None = None
         self.frames_sent = 0
@@ -335,8 +335,9 @@ class AnimationController:
                 reason = None
                 if self._wheel_animation is not None:
                     owner, origin_id = self._wheel_animation
-                    reason = (self.cli._wheel_motion_error(origin_id) if owner.is_alive()
-                              else "The wheel animation caller exited.")
+                    if owner is not None:  # None: the caller supervises the movement.
+                        reason = (self.cli._wheel_motion_error(origin_id) if owner.is_alive()
+                                  else "The wheel animation caller exited.")
                 if reason or time.monotonic() >= self._animation_deadline:
                     logger.warning("Cancelling animation: %s", reason or "Playback timed out.")
                     self._cancel_anim(notify_completion=True)
@@ -414,11 +415,15 @@ class AnimationController:
             self.queue.put_anim_frame(audio_pkt, image_pkt, pkts)
 
     @contextmanager
-    def animation_submission(self, moves_wheels: bool, num_frames: int) -> Iterator[None]:
+    def animation_submission(self, moves_wheels: bool, num_frames: int,
+                             supervised: bool = False) -> Iterator[None]:
         """Validate and queue a complete clip, using its playback length in frames for the deadline."""
         with self._stream_lock:
-            wheel_animation = None
-            if moves_wheels:
+            wheel_animation: tuple[Thread | None, int | None] | None = None
+            if moves_wheels and supervised:
+                # No state checks, but still a wheel animation: the deadline, cancel and final stop apply.
+                wheel_animation = (None, None)
+            elif moves_wheels:
                 origin_id = self.cli.pose.origin_id
                 reason = self.cli._wheel_motion_error(origin_id)
                 if reason:

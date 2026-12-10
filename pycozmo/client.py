@@ -884,12 +884,16 @@ class Client(event.Dispatcher):
 
         logger.debug("Loaded {} in {:.02f} s.".format(fspec, time.perf_counter() - start_time))
 
-    def play_anim_ppclip(self, ppclip: anim.PreprocessedClip) -> None:
+    def play_anim_ppclip(self, ppclip: anim.PreprocessedClip, *, supervised: bool = False) -> None:
         """
         Play a prepared clip of up to 30 seconds, including any supplied wheel keyframes.
 
         A clip that moves the wheels raises InvalidOperation without a fresh, safe robot state (waiting up to a
         second for one), and is cancelled when the state stops being safe or the calling thread exits.
+
+        With supervised=True those checks are skipped, for movements that need an unsafe state, such as turning
+        the robot back on its tracks. The caller must then watch the robot and call cancel_anim() or
+        stop_all_motors() itself. The length limit, the playback timeout and the final wheel stop still apply.
         """
         # Send frames to the animation controller, one per 1/30 s. Keyframes whose trigger
         # times fall in the same frame share it: a frame per keyframe stretched the animation
@@ -937,10 +941,10 @@ class Client(event.Dispatcher):
         # Older frame sinks can still accept individual frames. The built-in controller holds
         # its stream lock across cancellation and the complete submission.
         submission = getattr(self.anim_controller, "animation_submission", None)
-        if moves_wheels and submission is not None:
+        if moves_wheels and not supervised and submission is not None:
             # Before taking the stream lock: the thread that processes reports also takes it.
             self._await_fresh_state()
-        with submission(moves_wheels, playback_frames) if submission is not None else nullcontext():
+        with submission(moves_wheels, playback_frames, supervised) if submission is not None else nullcontext():
             self.cancel_anim()
             start_pkt = protocol_encoder.StartAnimation(anim_id=self._next_anim_id)
             self.anim_controller.play_anim_frame(None, None, (start_pkt,))

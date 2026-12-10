@@ -26,6 +26,8 @@ Unreleased
 - Animations (audit #28): a clip is limited to 30 s and to the animation keyframe packets, and a full queue raises
     `NoSpace` instead of dropping frames. A clip that moves the wheels is refused without a fresh and safe robot state,
     and is cancelled when the state stops being safe, the calling thread exits or playback takes too long.
+    `play_anim_ppclip(clip, supervised=True)` skips the state and thread checks for a caller that supervises the
+    movement itself, for example to turn the robot back over.
 - MCP server (audit #28): `drive`, `turn` and `play_animation` with `wheels` are refused, or stopped (`stopped_by`
     "stale state"), when the robot state is more than 0.5 s old. `stop` and `disconnect` also cancel the movements and
     animations asked before them that have not started, the checks are made when a movement starts, and a wheel
