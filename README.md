@@ -337,6 +337,12 @@ commands motors. Applications must provide fresh observations, implement each
 action, stop on `halt`, and enforce movement safety themselves; this is a policy
 building block, not a complete autonomous controller.
 
+`Brain` and its freeplay use built-in animation behaviors without wheel tracks.
+They request stops on reported cliff, pickup and fall events, and expire behaviors
+after 20 seconds while the heartbeat runs. See the [Brain safety policy](docs/specs/reaction-triggers.md#brain-safety-policy)
+for the contract and limits. These changes have offline tests only; they do not
+establish safe autonomous operation on a table or guarantee stop delivery.
+
 For local face and motion detection and face recognition, OpenCV with its contrib
 modules (`opencv-contrib-python-headless`) is a dependency of the package.
 `pycozmo.vision.FaceVision(callback, face_dir=...)` accepts PIL camera frames via

@@ -32,6 +32,8 @@ Tests (--tests, comma-separated; default: all that apply):
     select  behavior selection with the charger state of the robot (docs/specs/behavior-selection.md)   no movement
 
 Tests that move the wheels ask for confirmation first. Ctrl+C stops the motors.
+Closed stdin refuses confirmation. --no-motion runs only reviewed wheel-free tests;
+head and lift tests can still move those motors.
 A JSON report is written (--report).
 
 """
@@ -55,6 +57,11 @@ ALL_TESTS = (
     "event", "head", "lift", "body", "arcs", "face", "sound", "clip", "needs", "mood", "select", "react", "brain",
     "brainreact", "cubelights", "markers", "protocol", "wheels", "cliff", "cliffthreshold", "turn",
     "braincubes", "edges")
+
+# Explicitly reviewed wheel-free tests. New tests are skipped by --no-motion until reviewed.
+WHEEL_FREE_TESTS = frozenset((
+    "event", "head", "lift", "face", "sound", "needs", "mood", "select", "react",
+    "cubelights", "markers", "protocol"))
 
 
 class State:
@@ -90,7 +97,7 @@ def ask(question, default=True):
     try:
         answer = input("{} [{}] ".format(question, "Y/n" if default else "y/N")).strip().lower()
     except EOFError:
-        answer = ""
+        return False
     return default if not answer else answer in ("y", "yes", "o", "oui")
 
 
@@ -942,7 +949,7 @@ def main():
 
     tests = []
     for name in args.tests:
-        if args.no_motion and name in ("body", "arcs", "clip"):
+        if args.no_motion and name not in WHEEL_FREE_TESTS:
             report.add(name, "SKIP", detail="--no-motion")
         elif name in ("face", "sound", "clip") and ctx["lib"] is None:
             report.add(name, "SKIP", detail="needs --resources and pycozmo.anim_library")

@@ -10,6 +10,7 @@ from typing import Any, Self
 
 from . import event
 from . import client
+from . import anim_encoder
 from .logger import logger
 from .activity import SelectionContext
 from .emotions import DecayGraph, Node
@@ -169,7 +170,12 @@ class Behavior(event.Dispatcher):
 
 
 class BehaviorPlayAnim(Behavior):
-    """ Play a sequence of animation triggers. """
+    """ Play animation triggers without wheel tracks (Brain has no motion safety controller). """
+
+    # An allowlist also excludes recorded-heading turns and future motion track types.
+    ALLOWED_TYPES = (anim_encoder.AnimHeadAngle, anim_encoder.AnimLiftHeight,
+                     anim_encoder.AnimBackpackLights, anim_encoder.AnimFaceAnimation,
+                     anim_encoder.AnimProceduralFace, anim_encoder.AnimRobotAudio, anim_encoder.AnimEvent)
 
     def __init__(self, cli: client.Client, conf: Any):
         super().__init__(cli, conf)
@@ -182,7 +188,11 @@ class BehaviorPlayAnim(Behavior):
         if self.anim_triggers:
             anim_trigger = self.anim_triggers[self.current_trigger]
             self.current_trigger += 1
-            self.cli.play_anim_group(anim_trigger)
+            if self.cli.play_anim_group(anim_trigger, allowed_types=self.ALLOWED_TYPES) is not None:
+                return
+        # Finish before activation returns: a queued anonymous completion could cancel a later behavior.
+        # Brain activates under its reentrant lock, so its completion handler can deactivate us here.
+        self.cli.dispatch(event.EvtBehaviorDone, self.cli)
 
     def _on_animation_completed(self, cli):
         # TODO: Support additional animation triggers.
