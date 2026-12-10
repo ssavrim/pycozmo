@@ -3,14 +3,15 @@ import os
 import tempfile
 import unittest
 from queue import Queue
-from threading import RLock
+from threading import Event, RLock, Thread
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
+from unittest.mock import Mock, patch
 
 import numpy as np
 
-from pycozmo import activity, behavior, markers, robot
-from pycozmo.brain import Brain
+from pycozmo import activity, anim, anim_encoder, behavior, event, markers, protocol_encoder, robot
+from pycozmo.brain import BEHAVIOR_TIMEOUT, Brain
 from pycozmo.emotions import DecayGraph, EmotionType, Mood, Node
 from pycozmo.tests.test_mood_needs import Clock
 
@@ -20,12 +21,34 @@ class FakeClient:
         self.robot_status = 0
         self.activated: list[str] = []
         self.deactivated: list[str] = []
+        self.stop_all_motors = Mock()
+        self.cancel_anim = Mock()
+        self.conn = Mock()
 
     def activate_behavior(self, b: Any) -> None:
         self.activated.append(b.get_id())
 
     def deactivate_behavior(self, b: Any) -> None:
         self.deactivated.append(b.get_id())
+
+
+class DispatchingFakeClient(FakeClient, event.Dispatcher):
+    """ Offline client with the real dispatcher and behavior activation lifecycle. """
+
+    def __init__(self) -> None:
+        FakeClient.__init__(self)
+        event.Dispatcher.__init__(self)
+        self.play_anim_group = Mock(return_value=None)
+
+    def activate_behavior(self, b: Any) -> None:
+        super().activate_behavior(b)
+        self.add_child_dispatcher(b)
+        b.activate()
+
+    def deactivate_behavior(self, b: Any) -> None:
+        super().deactivate_behavior(b)
+        self.del_child_dispatcher(b)
+        b.deactivate()
 
 
 class Implemented(behavior.Behavior):
@@ -42,6 +65,7 @@ def make_brain(triggers: list[dict[str, Any]], behavior_ids: list[str], freeplay
     brain = object.__new__(Brain)
     brain.cli = FakeClient()    # type: ignore[assignment]
     brain.freeplay = freeplay
+    brain.stop_flag = False
     brain._lock = RLock()
     clock = Clock()
     graph = DecayGraph([Node(0.0, 0.0), Node(30.0, 1.0)])
@@ -52,11 +76,13 @@ def make_brain(triggers: list[dict[str, Any]], behavior_ids: list[str], freeplay
     brain.behavior = None
     brain.running_reaction = None
     brain.behavior_chooser = None
+    brain._behavior_started_at = None
     brain.activities = {}
     brain.freeplay_activity = None
     brain.context = activity.SelectionContext(
         clock=clock, mood=brain.mood, runnable=brain.is_behavior_runnable,
-        running=brain.is_behavior_running, running_reaction=lambda: brain.running_reaction)
+        running=brain.is_behavior_running, running_reaction=lambda: brain.running_reaction,
+        can_interrupt=brain.can_interrupt_reaction)
     brain.reaction_manager = behavior.ReactionTriggerManager(
         [behavior.ReactionTrigger.from_json(t) for t in triggers], brain.context)
     brain.reaction_queue = Queue()
@@ -119,16 +145,18 @@ class TestBrain(unittest.TestCase):
         triggers = [dict(reactionTrigger="RobotPickedUp", behaviorID="Pickup"),
                     dict(reactionTrigger="CliffDetected", behaviorID="Cliff")]
         brain = make_brain(triggers, ["Pickup", "Cliff"])
+        brain.cli.robot_status = robot.RobotStatusFlag.IS_PICKED_UP
         brain.process_reaction("RobotPickedUp")
         self.assertEqual(brain.behavior.get_id(), "Pickup")      # type: ignore[union-attr]
         self.assertEqual(brain.running_reaction, "RobotPickedUp")
-        # A reaction does not interrupt another one.
+        # A cliff notification does not supersede pickup, and is revalidated when used later.
         brain.process_reaction("CliffDetected")
         self.assertEqual(brain.behavior.get_id(), "Pickup")      # type: ignore[union-attr]
         # Once the reaction is done, the trigger that was latched is used.
         brain.on_behavior_done(brain.cli)
         self.assertIsNone(brain.behavior)
         self.assertIsNone(brain.running_reaction)
+        brain.cli.robot_status = robot.RobotStatusFlag.CLIFF_DETECTED
         self.assertEqual(brain.check_reactions(), "Cliff")
 
     def test_runnable(self):
@@ -175,9 +203,175 @@ class TestBrain(unittest.TestCase):
         triggers = [dict(reactionTrigger="RobotPickedUp", behaviorID="Pickup")]
         brain = make_brain(triggers, ["A", "Pickup"], freeplay=True)
         brain.activate_behavior("A")
+        brain.cli.robot_status = robot.RobotStatusFlag.IS_PICKED_UP
         brain.process_reaction("RobotPickedUp")
         self.assertEqual(brain.behavior.get_id(), "Pickup")      # type: ignore[union-attr]
         self.assertEqual(brain.cli.deactivated, ["A"])           # type: ignore[attr-defined]
+
+
+class TestBrainSafety(unittest.TestCase):
+
+    def test_cliff_requests_a_stop_before_waiting_for_the_behavior_lock(self):
+        brain = make_brain([], [])
+        stop_requested = Event()
+        brain.cli.stop_all_motors.side_effect = stop_requested.set  # type: ignore[attr-defined]
+        worker = Thread(target=brain.on_cliff_detected, args=(brain.cli, True), daemon=True)
+        try:
+            with brain._lock:
+                worker.start()
+                self.assertTrue(stop_requested.wait(1.0))
+        finally:
+            worker.join(timeout=1.0)
+        self.assertFalse(worker.is_alive())
+
+    def test_cancellation_failure_still_requests_a_final_motor_stop(self):
+        brain = make_brain([], [])
+        calls = Mock()
+        calls.attach_mock(cast(Mock, brain.cli.stop_all_motors), "stop")
+        calls.attach_mock(cast(Mock, brain.cli.cancel_anim), "cancel")
+        brain.cli.cancel_anim.side_effect = RuntimeError("cancel failed")  # type: ignore[attr-defined]
+        with self.assertRaises(RuntimeError):
+            brain.on_cliff_detected(brain.cli, True)
+        self.assertEqual([call[0] for call in calls.mock_calls], ["stop", "cancel", "stop"])
+
+    def test_safety_events_stop_before_reaction_processing_even_when_stationary(self):
+        for handler in ("on_cliff_detected", "on_robot_picked_up_change", "on_robot_falling_change"):
+            with self.subTest(handler=handler):
+                brain = make_brain([], ["A"])
+                brain.activate_behavior("A")
+                getattr(brain, handler)(brain.cli, True)
+                brain.cli.stop_all_motors.assert_called()  # type: ignore[attr-defined]
+                brain.cli.cancel_anim.assert_called()      # type: ignore[attr-defined]
+                self.assertIsNone(brain.behavior)
+                self.assertEqual(len(posted(brain)), 1)
+
+    def test_cliff_wins_over_simultaneous_minor_reaction_and_interrupts_one(self):
+        triggers = [dict(reactionTrigger="CliffDetected", behaviorID="Cliff"),
+                    dict(reactionTrigger="CubeMoved", behaviorID="Minor")]
+        brain = make_brain(triggers, ["Cliff", "Minor"])
+        brain.process_reaction("CubeMoved")
+        brain.cli.robot_status = robot.RobotStatusFlag.CLIFF_DETECTED
+        brain.reaction_manager.notify("CliffDetected")
+        brain.reaction_manager.notify("CubeMoved")
+        self.assertEqual(brain.check_reactions(), "Cliff")
+        self.assertEqual(brain.cli.deactivated, ["Minor"])  # type: ignore[attr-defined]
+
+    def test_stale_cliff_cannot_run_after_pickup_or_after_cliff_clears(self):
+        triggers = [dict(reactionTrigger="CliffDetected", behaviorID="Cliff"),
+                    dict(reactionTrigger="RobotPickedUp", behaviorID="Pickup")]
+        for flags, expected in ((robot.RobotStatusFlag.IS_PICKED_UP, "Pickup"), (0, None)):
+            brain = make_brain(triggers, ["Cliff", "Pickup"])
+            brain.cli.robot_status = flags
+            brain.reaction_manager.notify("CliffDetected")
+            brain.reaction_manager.notify("RobotPickedUp")
+            self.assertEqual(brain.check_reactions(), expected)
+
+    def test_falling_supersedes_pickup_and_cliff(self):
+        triggers = [dict(reactionTrigger=t, behaviorID=t)
+                    for t in ("CliffDetected", "RobotPickedUp", "RobotFalling")]
+        brain = make_brain(triggers, [t["behaviorID"] for t in triggers])
+        brain.cli.robot_status = (robot.RobotStatusFlag.IS_FALLING | robot.RobotStatusFlag.IS_PICKED_UP
+                                  | robot.RobotStatusFlag.CLIFF_DETECTED)
+        for trigger in triggers:
+            brain.reaction_manager.notify(trigger["reactionTrigger"])
+        self.assertEqual(brain.check_reactions(), "RobotFalling")
+
+    def test_unsafe_state_inhibits_ordinary_activation_and_freeplay(self):
+        brain = make_brain([], ["A"], freeplay=True)
+        brain.freeplay_activity = Mock()
+        brain.cli.robot_status = robot.RobotStatusFlag.CLIFF_DETECTED
+        self.assertIsNone(brain.choose_behavior())
+        brain.activate_behavior("A")
+        self.assertIsNone(brain.behavior)
+
+    def test_behavior_timeout_stops_a_behavior_that_never_completes(self):
+        brain = make_brain([], ["A"])
+        brain.activate_behavior("A")
+        brain.context.clock.now = BEHAVIOR_TIMEOUT - 0.1  # type: ignore[attr-defined]
+        brain.check_behavior_timeout()
+        self.assertIsNotNone(brain.behavior)
+        brain.context.clock.now = BEHAVIOR_TIMEOUT  # type: ignore[attr-defined]
+        brain.check_behavior_timeout()
+        self.assertIsNone(brain.behavior)
+        brain.cli.stop_all_motors.assert_called()  # type: ignore[attr-defined]
+        brain.cli.cancel_anim.assert_called()  # type: ignore[attr-defined]
+
+    def test_stop_cancels_behavior_and_prevents_later_activation(self):
+        brain = make_brain([], ["A"])
+        brain.heartbeat_thread = Mock(is_alive=Mock(return_value=False))
+        brain.reaction_thread = Mock(is_alive=Mock(return_value=False))
+        brain.cube_lights = Mock()
+        brain.activate_behavior("A")
+        brain.stop()
+        brain.cli.stop_all_motors.assert_called()  # type: ignore[attr-defined]
+        brain.cli.cancel_anim.assert_called()  # type: ignore[attr-defined]
+        brain.activate_behavior("A")
+        brain.process_reaction("RobotPickedUp")
+        brain.on_cliff_detected(brain.cli, True)
+        self.assertIsNone(brain.behavior)
+        self.assertEqual(posted(brain), [])
+
+    def test_start_requests_firmware_cliff_stop_before_starting_threads(self):
+        brain = make_brain([], [])
+        calls = Mock()
+        calls.attach_mock(cast(Mock, brain.cli.conn), "conn")
+        brain.reaction_thread = calls.reaction_thread
+        brain.heartbeat_thread = calls.heartbeat_thread
+        brain.start()
+        self.assertEqual(calls.mock_calls[0][0], "conn.send")
+        packet = calls.mock_calls[0].args[0]
+        self.assertIsInstance(packet, protocol_encoder.EnableStopOnCliff)
+        self.assertTrue(packet.enable)
+
+    def test_activation_failure_stops_and_clears_the_behavior(self):
+        brain = make_brain([], ["A"])
+        with patch.object(brain.cli, "activate_behavior", side_effect=RuntimeError("partial start")):
+            with self.assertRaises(RuntimeError):
+                brain.activate_behavior("A")
+        self.assertIsNone(brain.behavior)
+        brain.cli.stop_all_motors.assert_called()  # type: ignore[attr-defined]
+
+
+class TestBehaviorAnimationSafety(unittest.TestCase):
+
+    def test_empty_or_unavailable_animation_completes_without_waiting(self):
+        for triggers in ([], ["Unknown"]):
+            with self.subTest(triggers=triggers):
+                brain = make_brain([], [])
+                cli = DispatchingFakeClient()
+                brain.cli = cli  # type: ignore[assignment]
+                cli.add_handler(event.EvtBehaviorDone, brain.on_behavior_done)
+                brain.behaviors = {
+                    "A": behavior.BehaviorPlayAnim(cast(Any, cli), {"behaviorID": "A", "animTriggers": triggers}),
+                    "Cliff": behavior.BehaviorReactToCliff(cast(Any, cli), {"behaviorID": "Cliff"})}
+                brain.activate_behavior("A")
+                self.assertIsNone(brain.behavior)
+                self.assertEqual(cli.deactivated, ["A"])
+                self.assertEqual(cli.dispatch_children, [])
+
+                # The next safety reaction must not receive a late completion from A.
+                cli.robot_status = robot.RobotStatusFlag.CLIFF_DETECTED
+                cli.play_anim_group.return_value = "cliff-clip"
+                brain.activate_behavior("Cliff", reaction_trigger="CliffDetected")
+                self.assertIs(brain.behavior, brain.behaviors["Cliff"])
+                self.assertEqual(brain.running_reaction, "CliffDetected")
+                self.assertEqual(cli.dispatch_children, [brain.behaviors["Cliff"]])
+                cli.conn.post_event.assert_not_called()
+
+    def test_behavior_animation_filters_out_wheels_and_heading_turns(self):
+        cli = Mock()
+        candidate = behavior.BehaviorReactToCliff(cli, {"behaviorID": "Cliff"})
+        candidate.activate()
+        allowed_types = cli.play_anim_group.call_args.kwargs["allowed_types"]
+        clip = anim_encoder.AnimClip("synthetic", [
+            anim_encoder.AnimBodyMotion(speed=50, radius_mm=32767, duration_ms=100),
+            anim_encoder.AnimTurnToRecordedHeading(),
+            anim_encoder.AnimHeadAngle(angle_deg=10, duration_ms=100)])
+        preprocessed = anim.PreprocessedClip.from_anim_clip(clip, allowed_types=allowed_types)
+        packets = [packet for packets in preprocessed.keyframes.values() for packet in packets]
+        self.assertTrue(any(isinstance(packet, protocol_encoder.AnimHead) for packet in packets))
+        self.assertFalse(any(isinstance(packet, (protocol_encoder.AnimBody, protocol_encoder.TurnToRecordedHeading))
+                             for packet in packets))
 
 
 class TestCubesAndMarkers(unittest.TestCase):
