@@ -18,7 +18,7 @@ from .frame import Frame
 from .protocol_ast import PacketType
 from .protocol_base import Packet
 from .protocol_utils import BinaryWriter
-from .protocol_declaration import MAX_FRAME_PAYLOAD_SIZE, MAX_SEQ, OOB_SEQ
+from .protocol_declaration import MAX_ENGINE_FRAME_PAYLOAD_SIZE, MAX_SEQ, OOB_SEQ
 from .window import ReceiveWindow, SendWindow
 from . import protocol_encoder
 from . import event
@@ -46,7 +46,8 @@ class SendThread(Thread):
     """ Cozmo protocol connection send thread. """
 
     COLLECT_INTERVAL = 1/30 / 3
-    ACK_TIMEOUT = 3 * 1/30
+    RETRANSMIT_INTERVAL = 1 / 30
+    ACK_TIMEOUT = 3 * RETRANSMIT_INTERVAL
     # Pause after an unexpected error so that a persistent failure does not spin the CPU.
     ERROR_BACKOFF = 0.1
     # A persistent failure is logged with its traceback on the first occurrence and then every this many times.
@@ -77,6 +78,7 @@ class SendThread(Thread):
         self.queue: deque[Packet] = deque()
         self.pending_stop: protocol_encoder.StopAllMotors | None = None
         self.last_ack = 0
+        self._sequenced_at: deque[float] = deque()
         self.retry_after: float | None = None
         self.disconnected = False
         # Number of sequence numbers allocated since the last reset, saturated at the sequence space size.
@@ -110,7 +112,7 @@ class SendThread(Thread):
         while not self.stop_flag:
             try:
                 resend_pkts = self._resend_messages()
-                new_pkts, last_ack = self._collect_messages()
+                new_pkts, last_ack = self._collect_messages(wait=not resend_pkts)
                 self._send_packets(resend_pkts + new_pkts, last_ack)
             except Exception:
                 self._on_error()
@@ -136,7 +138,7 @@ class SendThread(Thread):
             return False
         return True
 
-    def _collect_messages(self) -> tuple[list[tuple[int, Packet]], int]:
+    def _collect_messages(self, *, wait: bool = True) -> tuple[list[tuple[int, Packet]], int]:
         pkts: list[tuple[int, Packet]] = []
         deadline = time.perf_counter() + self.COLLECT_INTERVAL
         with self.ready:
@@ -165,23 +167,31 @@ class SendThread(Thread):
                     # Also on failures: return regularly so that the lock is released and a stop can be registered.
                     if time.perf_counter() >= deadline:
                         break
-                elif pkts:
+                elif pkts or not wait:
                     break
                 else:
-                    remaining = deadline - time.perf_counter()
+                    remaining = self._remaining_wait(deadline)
                     if remaining <= 0:
                         break
                     self.ready.wait(remaining)
-            if self.disconnected and not pkts and not self.stop_flag:
-                self.ready.wait(max(0.0, deadline - time.perf_counter()))
+            if wait and self.disconnected and not pkts and not self.stop_flag:
+                self.ready.wait(self._remaining_wait(deadline))
             return pkts, self.last_ack
+
+    def _remaining_wait(self, deadline: float) -> float:
+        if self.retry_after is not None:
+            deadline = min(deadline, self.retry_after)
+        return max(0.0, deadline - time.perf_counter())
 
     def _sequence(self, pkt: Packet) -> int:
         # Called with the send lock held. Start the timeout even before the first ACK.
         seq = self.window.put(pkt)
         self.sequenced_packets = min(self.sequenced_packets + 1, self.window.max_seq)
+        # Sequencing approximates the first socket send in this iteration. Keep timestamps in window order.
+        now = time.perf_counter()
+        self._sequenced_at.append(now)
         if self.retry_after is None:
-            self.retry_after = time.perf_counter() + self.ACK_TIMEOUT
+            self.retry_after = now + self.ACK_TIMEOUT
         self.outgoing_packets += 1
         return seq
 
@@ -190,7 +200,7 @@ class SendThread(Thread):
             now = time.perf_counter()
             if self.retry_after is None or now < self.retry_after:
                 return []
-            self.retry_after = now + self.ACK_TIMEOUT
+            self.retry_after = now + self.RETRANSMIT_INTERVAL
             return self.window.get()
 
     def _send_packets(self, pkts: list[tuple[int, Packet]], last_ack: int) -> None:
@@ -206,7 +216,7 @@ class SendThread(Thread):
 
             # Add to current frame.
             pktlen = 4 + len(pkt)
-            if frame_len + pktlen < MAX_FRAME_PAYLOAD_SIZE:
+            if frame_len + pktlen < MAX_ENGINE_FRAME_PAYLOAD_SIZE:
                 # Add to current frame.
                 frame_len += pktlen
                 to_frame.append(pkt)
@@ -344,10 +354,16 @@ class SendThread(Thread):
         previous = self.window.expected_seq
         self.window.acknowledge(seq)
         if self.window.expected_seq != previous:
-            self.retry_after = (
-                None if self.window.expected_seq == self.window.next_seq
-                else time.perf_counter() + self.ACK_TIMEOUT
-            )
+            retired = (self.window.expected_seq - previous) % self.window.max_seq
+            for _ in range(min(retired, len(self._sequenced_at))):
+                self._sequenced_at.popleft()
+            if self._sequenced_at:
+                # The previous deadline is either the last retry plus one interval or an older packet's
+                # timeout. The latter cannot exceed the new oldest packet's timeout.
+                timeout = self._sequenced_at[0] + self.ACK_TIMEOUT
+                self.retry_after = timeout if self.retry_after is None else max(self.retry_after, timeout)
+            else:
+                self.retry_after = None
             self.ready.notify()
 
     def set_last_ack(self, last_ack: int) -> None:
@@ -369,6 +385,7 @@ class SendThread(Thread):
     def reset(self) -> None:
         with self.ready:
             self.window.reset()
+            self._sequenced_at.clear()
             self.queue.clear()
             self.pending_stop = None
             self.disconnected = False
