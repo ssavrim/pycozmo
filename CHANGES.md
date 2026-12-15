@@ -3,6 +3,9 @@ Revision History
 
 Unreleased
 ----------
+- Transport (#33) retries the outstanding window oldest first after 100 ms and every 33.3 ms thereafter.
+    Partial acknowledgments preserve packet age, missed retries are skipped and stops retain priority.
+    Clarify the outbound frame limit and the larger receive buffer. Verified offline only.
 - Add tools/pycozmo_tts_dataset.py and pycozmo.speech_capture: rebuild the audio that the Cozmo app streams
     to the robot from pcap captures, cut it into utterances and write a speech dataset in LJSpeech format
     (docs/tts_dataset.md). Add pycozmo.audio.u_law_decoding() and cozmo_to_pcm(), the inverse of the

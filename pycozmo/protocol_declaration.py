@@ -10,6 +10,8 @@ from .protocol_ast import *
 __all__ = [
     "FRAME_ID",
     "MIN_FRAME_SIZE",
+    "MAX_ENGINE_FRAME_SIZE",
+    "MAX_ENGINE_FRAME_PAYLOAD_SIZE",
     "MAX_FRAME_PAYLOAD_SIZE",
     "FIRST_ROBOT_PACKET_ID",
     "FIRMWARE_VERSION",
@@ -22,9 +24,14 @@ __all__ = [
 
 FRAME_ID = b"COZ\x03RE\x01"
 MIN_FRAME_SIZE = len(FRAME_ID) + 1 + 2 + 2 + 2
-MAX_FRAME_SIZE = 1051
-# The robot drops frames with payload size, larger than 1037 B.
-MAX_FRAME_PAYLOAD_SIZE = MAX_FRAME_SIZE - MIN_FRAME_SIZE
+# The robot drops engine frames with payloads over 1037 bytes. Robot frames can be larger:
+# keep the receive buffer large enough for observed 1414-byte datagrams.
+MAX_ENGINE_FRAME_SIZE = 1051
+MAX_ENGINE_FRAME_PAYLOAD_SIZE = MAX_ENGINE_FRAME_SIZE - MIN_FRAME_SIZE
+
+# MAX_FRAME_* names are backward-compatible aliases for outbound engine limits only.
+MAX_FRAME_SIZE = MAX_ENGINE_FRAME_SIZE
+MAX_FRAME_PAYLOAD_SIZE = MAX_ENGINE_FRAME_PAYLOAD_SIZE
 
 FIRST_ROBOT_PACKET_ID = 0xb0
 
