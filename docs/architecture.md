@@ -100,10 +100,22 @@ The connection layer implements the Cozmo communication protocol.
 
 The receive thread reads Cozmo protocol frames, encapsulated in UDP datagrams, from the UDP socket. It maintains
 a receive window for incoming packets and sends a stream of incoming packets in the correct order over the incoming
-message queue to the connection thread.
+message queue to the connection thread. The 1051-byte frame limit applies to engine-to-robot traffic.
+The sender packs packets while their combined payload stays strictly below 1037 bytes (frame size below
+1051 bytes). Robot-to-engine frames of 1414 bytes have been observed, so the default 2048-byte receive
+buffer must remain large enough for at least 1414 bytes. When emulating the robot in server mode,
+PyCozmo conservatively reuses the engine frame limit and does not emit 1414-byte frames.
 
 The send thread reads a stream of outgoing packets from the outgoing message queue, builds Cozmo protocol frames
 and sends them over the UDP socket. It maintains a send window and resends packets that are not acknowledged in time.
+The oldest unacknowledged packet starts a 100 ms timeout at sequencing, which approximates its first
+transmission in the same send-loop iteration. On expiry the sender retries the entire outstanding window,
+oldest first. Each retry schedules the next batch 1/30 second (about 33.3 ms) from the current time.
+A stalled loop skips missed retries without a catch-up burst.
+
+A partial acknowledgment sets the deadline to the later of the new oldest packet's sequencing time
+plus 100 ms and the last retry plus 1/30 second. An empty window cancels the timer. The timer limits
+idle waits and never gates new traffic or stops.
 
 On the client side, one reliable-window slot is reserved for `StopAllMotors`. A stop takes precedence
 over unsent commands and discards queued motion and path commands that have not yet been sequenced.
