@@ -8,10 +8,17 @@ import sys
 import pytest
 
 from pycozmo.freeplay_engine import (
+    ActivityGate,
+    ActivitySpec,
+    BehaviorCandidate,
     EventInput,
     FreeplayConfig,
     FreeplayEngine,
     Observation,
+    ScoreGraph,
+    choose_priority_behavior,
+    choose_scored_behavior,
+    evaluate_behavior_score,
     score_activities,
     simple_mood,
 )
@@ -58,7 +65,13 @@ def test_shared_vectors():
         data = json.load(handle)
     assert data["version"] == 1
     for scenario in data["scenarios"]:
-        config = FreeplayConfig(**scenario.get("config", {}))
+        overrides = dict(scenario.get("config", {}))
+        for key in ("repetition_graph", "running_penalty_graph",
+                    "chooser_bonus_graph"):
+            if key in overrides:
+                overrides[key] = ScoreGraph(
+                    tuple(tuple(point) for point in overrides[key]))
+        config = FreeplayConfig(**overrides)
         engine = FreeplayEngine(scenario["start"], config)
         for step in scenario["steps"]:
             op, now = step["op"], step["now"]
@@ -101,7 +114,9 @@ def test_shared_vectors():
                 scores, consumed = score_activities(
                     config, now, step["eligible"], step.get("current_family"),
                     step.get("family_started_at"), step.get("last_stop", {}),
-                    step.get("mood", "Default"), step.get("draws", ()))
+                    step.get("mood", "Default"), step.get("draws", ()),
+                    step.get("last_stop_clean", {}),
+                    step.get("accumulated_bonuses", {}))
                 from pycozmo.freeplay_engine import Decision
                 decision = Decision(scores=scores, draws_consumed=consumed)
             else:  # pragma: no cover - guards the vector file itself
@@ -186,3 +201,130 @@ def test_importing_the_engine_does_not_load_brain():
         "brain = pycozmo.brain; assert 'pycozmo.brain' in sys.modules")
     subprocess.run([sys.executable, "-c", code], check=True,
                    cwd=os.path.join(os.path.dirname(__file__), "..", ".."))
+
+
+def _candidate(data):
+    data = dict(data)
+    for key in ("repetition_graph", "running_graph"):
+        if key in data:
+            data[key] = ScoreGraph(tuple(tuple(p) for p in data[key]))
+    return BehaviorCandidate(**data)
+
+
+def test_shared_formula_vectors():
+    with open(VECTORS, encoding="utf-8") as handle:
+        data = json.load(handle)
+    for case in data["formula_vectors"]:
+        candidates = [_candidate(item) for item in case["candidates"]]
+        bonus = ScoreGraph(tuple(tuple(p) for p in case["bonus_graph"]))
+        decision = choose_scored_behavior(
+            candidates, case["now"], bonus, case["draws"])
+        expect = case["expect"]
+        assert decision.winner_id == expect["winner_id"], case["name"]
+        assert decision.draws_consumed == expect["draws_consumed"], case["name"]
+        assert decision.multiple_running == expect["multiple_running"], case["name"]
+        assert [i for i, _ in decision.adjusted_scores] == \
+            [i for i, _ in expect["adjusted_scores"]], case["name"]
+        for (_, score), (_, expected) in zip(
+                decision.adjusted_scores, expect["adjusted_scores"]):
+            assert score == pytest.approx(expected, abs=1e-9), case["name"]
+        for candidate, (ident, expected) in zip(
+                candidates, expect["raw_scores"]):
+            assert candidate.id == ident
+            assert evaluate_behavior_score(candidate, case["now"]) == \
+                pytest.approx(expected, abs=1e-9), case["name"]
+        assert choose_priority_behavior(candidates, case["now"]) == \
+            expect["priority_winner_id"], case["name"]
+
+
+def test_shared_activity_vectors():
+    with open(VECTORS, encoding="utf-8") as handle:
+        data = json.load(handle)
+    for case in data["activity_vectors"]:
+        spec = dict(case["spec"])
+        if spec["must_finish_after_seconds"] is None:
+            spec["must_finish_after_seconds"] = float("inf")
+        gate = ActivityGate(case["create_now"], ActivitySpec(**spec),
+                            case["create_draws"])
+        assert gate.cooldown_until == case["expect_create"]["cooldown_until"]
+        assert gate.draws_consumed == case["expect_create"]["draws_consumed"]
+        for step in case["steps"]:
+            expect = step["expect"]
+            if step["op"] == "wants_to_start":
+                wants, consumed = gate.wants_to_start(
+                    step["now"], step["mood"], step["draws"])
+                assert wants == expect["wants"], case["name"]
+                assert consumed == expect["draws_consumed"], case["name"]
+                assert gate.cooldown_until == expect["cooldown_until"], case["name"]
+            elif step["op"] == "start":
+                gate.start(step["now"])
+                assert gate.started_at == expect["started_at"]
+            elif step["op"] == "finish":
+                gate.finish(step["now"])
+                assert gate.started_at == expect["started_at"]
+            elif step["op"] == "can_finish":
+                assert gate.can_finish(step["now"]) == expect["value"]
+            elif step["op"] == "must_finish":
+                assert gate.must_finish(step["now"]) == expect["value"]
+            else:  # pragma: no cover - guards the vector file itself
+                raise AssertionError(f"unknown op {step['op']!r}")
+
+
+def test_graph_and_chooser_validation():
+    with pytest.raises(ValueError):
+        ScoreGraph(())
+    with pytest.raises(ValueError):
+        ScoreGraph(((1.0, 0.5), (1.0, 0.6)))
+    with pytest.raises(ValueError):
+        choose_scored_behavior(
+            [BehaviorCandidate(1, constant_score=1.0),
+             BehaviorCandidate(1, constant_score=2.0)],
+            0.0, ScoreGraph.constant(0.0), [0.0, 0.0])
+    with pytest.raises(ValueError):  # missing noise draw
+        choose_scored_behavior(
+            [BehaviorCandidate(1, constant_score=1.0)],
+            0.0, ScoreGraph.constant(0.0), [])
+    with pytest.raises(ValueError):  # cooldown draw required at expiry
+        ActivityGate(0.0, ActivitySpec(start_in_cooldown=True))
+    gate = ActivityGate(0.0, ActivitySpec())
+    with pytest.raises(ValueError):
+        gate.wants_to_start(0.0, 0.0, [])
+
+
+def test_accumulated_bonus_resets_when_the_family_ends():
+    engine = FreeplayEngine(0.0)
+    with pytest.raises(ValueError):
+        engine.increase_score_while_acting(0.5)
+    engine.background(4.0, Observation(), draws=[0, 0, 0, 0])
+    reserved = engine.reserve(4.0)
+    assert reserved.event is not None and reserved.event.family is not None
+    engine.admit(4.0, reserved.event.id, 5.0)
+    engine.increase_score_while_acting(0.3)
+    engine.increase_score_while_acting(0.2)
+    assert engine.running_bonus == pytest.approx(0.5)
+    engine.finish(5.0)
+    assert engine.running_bonus == pytest.approx(0.5)  # influences next choice
+    engine.background(7.0, Observation(), draws=[0])
+    reserved = engine.reserve(7.0)
+    assert reserved.event is not None
+    engine.admit(7.0, reserved.event.id, 8.0)
+    assert engine.running_bonus == 0.0  # new action starts clean
+    engine.increase_score_while_acting(0.4)
+    engine.change_family(7.0)
+    assert engine.running_bonus == 0.0
+
+
+def test_current_family_without_start_is_running_and_nan_consumes_no_draw():
+    from pycozmo.freeplay_engine import ActivityFamily
+    config = FreeplayConfig(families=(
+        ActivityFamily("idle", 1.0, 3.0, 8.0, ("alone",)),
+        ActivityFamily("social", 1.2, 3.0, 9.0, ("alone",)),
+        ActivityFamily("broken_score", float("nan"), 3.0, 9.0, ("alone",)),
+    ))
+    scores, consumed = score_activities(
+        config, 10.0, ["idle", "social", "broken_score"], "idle", None,
+        {"idle": 9.9}, "Default", [0.0])
+    # Running with no start: unit penalty, bonus graph at 0 (0.2), +0.1,
+    # no draw; the NaN family is ignored without a draw either.
+    assert scores == (("idle", pytest.approx(1.3)), ("social", 1.2))
+    assert consumed == 1
