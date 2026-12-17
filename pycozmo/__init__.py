@@ -38,9 +38,20 @@ from . import behavior
 from . import emotions
 from . import needs
 from . import cube_lights
-from . import brain
+from . import freeplay_engine
 from . import audiokinetic
 from . import expressions
+
+
+def __getattr__(name):
+    # ``brain`` is lazy: importing the package or a pure engine must not load
+    # the session-owning Brain. ``pycozmo.brain`` still works on demand.
+    if name == "brain":
+        import importlib
+        module = importlib.import_module(".brain", __name__)
+        globals()["brain"] = module
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __version__ = "0.9.0"
