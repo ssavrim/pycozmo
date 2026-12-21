@@ -42,7 +42,7 @@ def test_no_motion_skips_every_wheel_test_and_unreviewed_tests(validation_tool, 
     tests = {name: Mock() for name in validation_tool.ALL_TESTS}
     for name, test in tests.items():
         monkeypatch.setattr(validation_tool, "test_" + name, test, raising=False)
-    args = SimpleNamespace(tests=list(tests), resources=None, vgmstream=None,
+    args = SimpleNamespace(tests=list(tests), resources=None,
                            no_motion=True, report=str(report_path))
     monkeypatch.setattr(validation_tool, "parse_args", lambda: args)
     monkeypatch.setattr(validation_tool.time, "sleep", Mock())

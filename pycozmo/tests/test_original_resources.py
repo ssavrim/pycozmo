@@ -2,18 +2,17 @@
 Checks on resources prepared from the Cozmo application 3.4.0.
 
 Skipped unless PYCOZMO_TEST_RESOURCES names a resource directory prepared with
-``pycozmo_resources prepare``. Rendering sound also needs VGMSTREAM_CLI or
-vgmstream-cli on the PATH.
+``pycozmo_resources prepare``. Rendering sound also needs the WWise Vorbis
+codebooks of ``pycozmo_resources download``.
 """
 
 import os
 import pathlib
 import random
-import shutil
 
 import pytest
 
-from pycozmo import anim_audio, anim_encoder as ae, anim_library
+from pycozmo import anim_encoder as ae, anim_library, util
 from pycozmo.audiokinetic import hierarchy as wh
 
 
@@ -42,10 +41,9 @@ def test_sound_banks_and_animation_events(library):
     assert all(isinstance(h.get(e), wh.Event) for e in events)
 
 
-@pytest.mark.skipif(not (os.environ.get("VGMSTREAM_CLI") or shutil.which("vgmstream-cli")),
-                    reason="vgmstream-cli not available")
+@pytest.mark.skipif(not util.get_wwise_codebooks_path().exists(), reason="WWise Vorbis codebooks not available")
 def test_render_sample_clips(library):
-    renderer = library.enable_audio(decoder=anim_audio.VgmstreamDecoder())
+    renderer = library.enable_audio()
     for name in ("anim_dancing_mambo_01", "anim_dizzy_shake_loop_01", "anim_bored_event_02"):
         track = renderer.render(library.clip(name))
         assert track.packets, name

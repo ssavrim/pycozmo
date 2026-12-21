@@ -59,7 +59,11 @@ uniform draw in `[min, max]` to the property of the object that has them.
 ## Rendering
 
 - Media: `<audio dir>/**/<source id>.wem`, else media embedded in a bank. Decoded to mono PCM by
-  a decoder (default: external `vgmstream-cli`, `VGMSTREAM_CLI`), at most 60 s.
+  `audio.decode_wem()` (`pycozmo.audiokinetic`; WWise Vorbis needs the codebooks of
+  `pycozmo_resources download`), at most 60 s. Media that cannot be decoded are logged and not played.
+- A media played more than once that has a loop region (the first loop of its `smpl` chunk) plays,
+  as in WWise, from its start to the end of the region, then repeats the region, and plays on to
+  its end after the last repeat; a media that loops until stopped never plays its tail.
 - Each media is resampled to **22,320 Hz**, pitched by resampling (factor `2^(cents/1200)`),
   filtered (one-pole low-pass and high-pass; the 0–100 amount moves the cutoff logarithmically
   from 20 kHz to 50 Hz for LPF and from 20 Hz to 10 kHz for HPF) and scaled by its volume.

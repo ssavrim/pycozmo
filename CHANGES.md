@@ -3,6 +3,14 @@ Revision History
 
 Unreleased
 ----------
+- WEM audio is decoded by the built-in decoder of `pycozmo.audiokinetic` instead of an external vgmstream-cli:
+    `audio.load_wem()`, `Client.play_wem()`, the animation sound renderer and the validation tool's sound test.
+    `VgmstreamDecoder`, the `decoder` arguments of `AnimAudioRenderer`, `audio.load_wem()` and `Client.play_wem()`
+    and the validation tool's `--vgmstream` option are removed; add `audio.decode_wem()`. WWise Vorbis needs the
+    codebooks of `pycozmo_resources download`, and the error names that command when they are missing.
+    `audio.load_wem()` now resamples to 22,320 Hz like `load_wav()`, instead of 22,050 Hz. Looped media that have a
+    loop region (`smpl` chunk), such as the singing notes and the dizzy loops, repeat that region as in WWise instead
+    of the whole file.
 - Merged upstream PyCozmo up to 56e8aa7 (#109 to #112). The fork's tools moved into `pycozmo.tools` too:
     `pycozmo_mcp` and `pycozmo_tts_dataset` are installed as commands, and the robot validation and marker evaluation
     tools are run with `python -m pycozmo.tools.validate` and `python -m pycozmo.tools.markers_eval`.

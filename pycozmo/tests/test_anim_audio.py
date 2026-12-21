@@ -8,7 +8,6 @@ subset of the version 120 layout read by ``audiokinetic.hierarchy``.
 import collections
 import random
 import struct
-from typing import Any
 
 import numpy as np
 import pytest
@@ -84,6 +83,26 @@ def event(obj_id, actions):
     return obj(4, obj_id, struct.pack("<I", len(actions)) + b"".join(struct.pack("<I", a) for a in actions))
 
 
+def ima_wem(levels, rate=22400, loop=None):
+    """
+    IMA ADPCM WEM with one constant level per block of 64 samples (code 0 at step index 0 adds nothing).
+    ``loop`` (start, end) in samples, end excluded, adds a smpl chunk.
+    """
+    data = b"".join(struct.pack("<hbB", level, 0, 0) + bytes(32) for level in levels)
+    fmt = struct.pack("<HHIIHHHH", 0x0002, 1, rate, rate * 0x24 // 64, 0x24, 4, 2, 0)
+    chunks = b"fmt " + struct.pack("<I", len(fmt)) + fmt
+    if loop is not None:
+        smpl = struct.pack("<9I", 0, 0, 0, 60, 0, 0, 0, 1, 0) + struct.pack("<6I", 0, 0, loop[0], loop[1] - 1, 0, 0)
+        chunks += b"smpl" + struct.pack("<I", len(smpl)) + smpl
+    chunks += b"data" + struct.pack("<I", len(data)) + data
+    return b"RIFF" + struct.pack("<I", 4 + len(chunks)) + b"WAVE" + chunks
+
+
+#: 0.5 s at 22,400 samples/s, 11,160 samples at the robot rate.
+HALF_SECOND_BLOCKS = 175
+EMBEDDED = ima_wem([3000] * HALF_SECOND_BLOCKS)
+
+
 def bank(objects, media=None, version=120):
     out = b"BKHD" + struct.pack("<I", 24) + struct.pack("<IIIIII", version, 1, 0, 0, 0, 0)
     media = media or {}
@@ -123,21 +142,16 @@ OBJECTS = [
 
 @pytest.fixture
 def audio_dir(tmp_path):
-    (tmp_path / "Cozmo.bnk").write_bytes(bank(OBJECTS, media={1003: b"EMBEDDED"}))
+    """ Media 1001..1004: a constant level of (id - 1000) * 1000 for 0.5 s; 1003 is embedded in the bank. """
+    (tmp_path / "Cozmo.bnk").write_bytes(bank(OBJECTS, media={1003: EMBEDDED}))
     for media_id in (1001, 1002, 1004):
-        (tmp_path / "{}.wem".format(media_id)).write_bytes(str(media_id).encode())
+        (tmp_path / "{}.wem".format(media_id)).write_bytes(ima_wem([(media_id - 1000) * 1000] * HALF_SECOND_BLOCKS))
     return tmp_path
 
 
 @pytest.fixture
 def hierarchy(audio_dir):
     return wh.Hierarchy.load([audio_dir / "Cozmo.bnk"])
-
-
-def fake_decoder(data: bytes) -> Any:
-    """ Media 1001..1004: a constant level of (id - 1000) * 1000 for 0.5 s at 22,320 Hz; embedded: 3000. """
-    level = 3000.0 if data == b"EMBEDDED" else (int(data) - 1000) * 1000.0
-    return np.full(anim_audio.SAMPLE_RATE // 2, level, np.float32), anim_audio.SAMPLE_RATE
 
 
 # ---------------------------------------------------------------------------
@@ -161,7 +175,7 @@ def test_hierarchy_reads_every_object(hierarchy):
     assert seek.seek_relative and seek.seek_value == 0.5
     assert hierarchy.get(1).action_ids == (11,)
     assert [n.id for n in hierarchy.parents(s)] == [101, 200, 900]
-    assert hierarchy.media[1003].size == len(b"EMBEDDED")
+    assert hierarchy.media[1003].size == len(EMBEDDED)
 
 
 def test_hierarchy_rejects_other_versions_and_isolates_bad_objects(tmp_path):
@@ -252,7 +266,7 @@ def test_properties_delays_and_targets(hierarchy):
 # Rendering
 
 def renderer(audio_dir, rng=8):
-    r = anim_audio.AnimAudioRenderer.from_audio_dir(audio_dir, decoder=fake_decoder, rng=random.Random(rng))
+    r = anim_audio.AnimAudioRenderer.from_audio_dir(audio_dir, rng=random.Random(rng))
     return r
 
 
@@ -264,7 +278,7 @@ def frame_level(pkt):
 
 def test_media_store(audio_dir, hierarchy):
     store = anim_audio.MediaStore(audio_dir, hierarchy)
-    assert store.read(1001) == b"1001" and store.read(1003) == b"EMBEDDED"
+    assert store.read(1001) == (audio_dir / "1001.wem").read_bytes() and store.read(1003) == EMBEDDED
     assert 1001 in store and 9999 not in store
     with pytest.raises(KeyError):
         store.read(9999)
@@ -295,6 +309,44 @@ def test_endless_loop_ends_with_the_clip_and_seek_offsets(audio_dir):
                                        ae.AnimHeadAngle(trigger_time_ms=0, duration_ms=2000)]))
     assert max(track.packets) <= 2030
     assert not any("seek" in line for line in track.log)
+
+
+def test_endless_loop_repeats_the_loop_region_of_the_media(audio_dir):
+    # Intro at 1000, loop region at 4000, tail at 16000: the tail is never played.
+    blocks = [1000] * 35 + [4000] * 70 + [16000] * 70
+    (audio_dir / "1004.wem").write_bytes(ima_wem(blocks, loop=(35 * 64, 105 * 64)))
+    r = renderer(audio_dir)
+    track = r.render(ae.AnimClip("c", [kf([2], t=0), ae.AnimHeadAngle(trigger_time_ms=0, duration_ms=2000)]))
+    levels = [frame_level(track.packets[t]) for t in sorted(track.packets)]
+    assert len(levels) >= 60 and levels[0] < 2000 and all(2000 < level < 8000 for level in levels[6:-1])
+    assert max(levels) < 8000
+
+    # Without a loop region, the whole media is repeated.
+    (audio_dir / "1004.wem").write_bytes(ima_wem(blocks))
+    track = renderer(audio_dir).render(ae.AnimClip("c", [kf([2], t=0), ae.AnimHeadAngle(duration_ms=2000)]))
+    assert max(frame_level(p) for p in track.packets.values()) > 8000
+
+
+def test_loop_region_passes():
+    samples = np.arange(10)
+    passes = list(anim_audio._passes(samples, (2, 6), 3))
+    assert [p.tolist() for p in passes] == [[0, 1, 2, 3, 4, 5], [2, 3, 4, 5], [2, 3, 4, 5, 6, 7, 8, 9]]
+    assert [p.tolist() for p in anim_audio._passes(samples, (2, 6), 1)] == [samples.tolist()]
+    endless = anim_audio._passes(samples, None, None)
+    assert all(next(endless) is samples for _ in range(5))
+
+
+def test_wem_loop_region():
+    assert anim_audio._wem_loop(ima_wem([0] * 4, loop=(64, 192))) == (64, 192)
+    assert anim_audio._wem_loop(ima_wem([0] * 4)) is None
+    assert anim_audio._wem_loop(b"") is None
+
+
+def test_media_that_cannot_be_decoded_is_logged(audio_dir):
+    (audio_dir / "1002.wem").write_bytes(b"not a wem")
+    track = renderer(audio_dir).render(ae.AnimClip("c", [kf([4], t=0), ae.AnimHeadAngle(duration_ms=500)]))
+    assert track.packets == {}
+    assert any("media not played (WEM decoding failed" in line for line in track.log)
 
 
 def test_volume_probability_plugins_and_invalid_keyframes(audio_dir):

@@ -44,7 +44,11 @@ audio packet headers are packed, and the codebooks are not in the files. Cozmo's
 `pycozmo_resources download` downloads the codebooks from ww2ogg's repository, pinned to a commit and checked by
 hash, to `$PYCOZMO_DIR/wwise/`, next to the prepared resources. Without them, WWise Vorbis sounds can't be decoded.
 
-`pycozmo.audiokinetic.wem` decodes both formats.
+`pycozmo.audiokinetic.wem` decodes both formats. `audio.decode_wem()` and `audio.load_wem()`, `Client.play_wem()`
+and the sound of original animations (`AnimationLibrary.enable_audio()`) use it; no external decoder is needed.
+On the 2,214 WEM files of the application 3.4.0, it gives the same samples as vgmstream within 1 LSB (vgmstream
+rounds where PyCozmo truncates). vgmstream's command line repeats the 42 files that have a loop region (twice, then a
+10 s fade); PyCozmo decodes each file once, and the animation sound renderer repeats the loop region itself.
 
 ## Playback
 

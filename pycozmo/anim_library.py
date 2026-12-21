@@ -173,8 +173,8 @@ class AnimationLibrary:
         """
         Play the sound of clips: load the sound banks and create the renderer.
 
-        Keyword arguments go to ``AnimAudioRenderer`` (e.g. ``decoder``). Decoding needs a
-        separately installed vgmstream-cli.
+        Keyword arguments go to ``AnimAudioRenderer``. WWise Vorbis media need the codebooks that
+        ``pycozmo_resources download`` fetches.
         """
         from . import anim_audio
         kwargs.setdefault("rng", self.rng)

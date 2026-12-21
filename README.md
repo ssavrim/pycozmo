@@ -321,10 +321,9 @@ cli.play_anim(name, allowed_types=(anim_encoder.AnimProceduralFace,
                                    anim_encoder.AnimHeadAngle))
 ```
 
-Wwise `.wem` audio can be played with `cli.play_wem(path)` after installing
-`vgmstream-cli` separately. Supply its executable path as `decoder=` if needed.
-The default decoded duration limit is 60 seconds. To play original animations
-with their sound, enable it on the animation library (needs `vgmstream-cli`):
+WWise `.wem` audio can be played with `cli.play_wem(path)`. PyCozmo decodes it itself; WWise Vorbis needs the
+codebooks that `pycozmo_resources download` fetches. The default decoded duration limit is 60 seconds. To play
+original animations with their sound, enable it on the animation library:
 
 ```python
 from pycozmo import anim_library

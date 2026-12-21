@@ -10,11 +10,11 @@ Connect the computer to the robot's Wi-Fi, then:
 
     python -m pycozmo.tools.validate                                    # event, head, lift, body
     python -m pycozmo.tools.validate --tests arcs                       # arc investigation only
-    python -m pycozmo.tools.validate --resources DIR                    # + face animation and a full clip
-    python -m pycozmo.tools.validate --resources DIR --vgmstream PATH   # + sound
+    python -m pycozmo.tools.validate --resources DIR                    # + face animation, sound and a full clip
 
 DIR is a prepared resource directory (with cozmo_resources/), or a directory with
-obb/assets/cozmo_resources/.
+obb/assets/cozmo_resources/. The sound test needs the WWise Vorbis codebooks
+(pycozmo_resources download).
 
 Tests (--tests, comma-separated; default: all that apply):
     event   animation event round trip (AnimEvent 0x95 -> AnimationEvent 0xd5)   no movement
@@ -299,9 +299,8 @@ def test_face(cli, state, report, ctx):
 
 def test_sound(cli, state, report, ctx):
     print("\nsound: animation sound (speaker only)")
-    from pycozmo import anim_audio
     lib = ctx["lib"]
-    lib.enable_audio(decoder=anim_audio.VgmstreamDecoder(ctx["vgmstream"]))
+    lib.enable_audio()
     cli.set_volume(40000)
     for name, question in (("anim_dizzy_shake_loop_01", "Looping dizzy sound that stops cleanly at the end?"),
                            ("anim_bored_event_02", "Bored sound in sync, without crackles?"),
@@ -922,7 +921,6 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--tests", default=",".join(ALL_TESTS), help="comma-separated tests (default: all)")
     parser.add_argument("--resources", help="resource directory, for face, sound and clip")
-    parser.add_argument("--vgmstream", help="vgmstream-cli executable, for sound")
     parser.add_argument("--no-motion", action="store_true", help="skip tests that move the wheels")
     parser.add_argument("--report", default="robot-validation-report.json")
     args = parser.parse_args()
@@ -936,7 +934,7 @@ def parse_args():
 def main():
     args = parse_args()
     report = Report()
-    ctx = dict(lib=None, vgmstream=args.vgmstream, root=None)
+    ctx: dict[str, Any] = dict(lib=None, root=None)
     if args.resources:
         ctx["root"] = resource_root(args.resources)
         try:
@@ -955,8 +953,8 @@ def main():
         elif name in ("needs", "mood", "select", "react", "brain", "brainreact", "cubelights", "markers") and (
                 ctx["root"] is None):
             report.add(name, "SKIP", detail="needs --resources")
-        elif name == "sound" and not args.vgmstream:
-            report.add(name, "SKIP", detail="needs --vgmstream")
+        elif name == "sound" and not pycozmo.util.get_wwise_codebooks_path().exists():
+            report.add(name, "SKIP", detail="needs the WWise Vorbis codebooks: pycozmo_resources download")
         else:
             tests.append(globals()["test_" + name])
 

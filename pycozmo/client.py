@@ -1143,9 +1143,9 @@ class Client(event.Dispatcher):
         pkts = audio.load_wav(fspec)
         self.anim_controller.play_audio(pkts)
 
-    def play_wem(self, fspec: str, decoder: str = "vgmstream-cli") -> None:
-        """Decode and play a Wwise WEM using an externally installed decoder."""
-        self.anim_controller.play_audio(audio.load_wem(fspec, decoder=decoder))
+    def play_wem(self, fspec: str) -> None:
+        """ Decode and play a WWise WEM file, see ``audio.load_wem()``. """
+        self.anim_controller.play_audio(audio.load_wem(fspec))
 
     def say_text(self, text: str, *, voice: str = "en", words_per_minute: int = 175,
                  executable: str = "espeak-ng") -> None:

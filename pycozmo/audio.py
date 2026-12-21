@@ -22,6 +22,7 @@ __all__ = [
     "SAMPLE_RATE",
 
     "load_wav",
+    "decode_wem",
     "load_wem",
     "synthesize_speech",
     "encode_sample",
@@ -154,25 +155,38 @@ def cozmo_to_pcm(samples: bytes) -> np.ndarray:
     return _U_LAW_DECODING_TABLE[np.frombuffer(bytes(samples), dtype=np.uint8)]
 
 
-def load_wem(filename: str, decoder: str = "vgmstream-cli",
-             max_seconds: float = 60.0) -> list[protocol_encoder.OutputAudio]:
-    """Decode a Wwise WEM file into audio packets using the external vgmstream CLI.
+def decode_wem(data: bytes) -> tuple[np.ndarray, int]:
+    """
+    Decode a WWise WEM file (IMA ADPCM or Vorbis) to mono float32 samples, in the 16-bit range, and its sample rate.
 
-    The executable is supplied separately. Audio is converted to mono 22,050 Hz
-    PCM before encoding. ``max_seconds`` bounds the decoded audio in memory.
+    WWise Vorbis needs the codebooks that ``pycozmo_resources download`` fetches; ``AudioKineticIOError`` names that
+    command when they are missing. Data that cannot be decoded raises ``ValueError``.
+    """
+    from .audiokinetic import exception, wem
+    try:
+        w = wem.load(data)
+        samples = w.decode()
+    except (exception.AudioKineticFormatError, struct.error) as e:
+        raise ValueError("WEM decoding failed: {}".format(e)) from e
+    mixed: np.ndarray = samples.astype(np.float32).mean(axis=1, dtype=np.float32)
+    return mixed, w.sample_rate
+
+
+def load_wem(filename: str, max_seconds: float = 60.0) -> list[protocol_encoder.OutputAudio]:
+    """
+    Load a WWise WEM file into a list of OutputAudio packets, mixing channels and resampling as needed.
+
+    ``max_seconds`` bounds the length of the audio. See ``decode_wem()`` for the codebooks and errors.
     """
     if max_seconds <= 0:
         raise ValueError("max_seconds must be positive")
-    with tempfile.TemporaryDirectory(prefix="pycozmo-wem-") as tmp:
-        wav_path = Path(tmp) / "audio.wav"
-        try:
-            subprocess.run([decoder, "-o", str(wav_path), str(filename)], check=True,
-                           timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        except FileNotFoundError as exc:
-            raise ValueError("vgmstream-cli executable not found") from exc
-        except (subprocess.SubprocessError, OSError) as exc:
-            raise ValueError("WEM decoding failed") from exc
-        return _load_resampled_wav(wav_path, max_seconds)
+    with open(filename, "rb") as f:
+        samples, rate = decode_wem(f.read())
+    if len(samples) > rate * max_seconds:
+        raise ValueError("Unsupported decoded audio duration")
+    pcm = np.clip(np.rint(_resample(samples, rate)), -32768, 32767).astype("<i2")
+    return [protocol_encoder.OutputAudio(samples=bytes_to_cozmo(pcm[i:i + SAMPLES_PER_FRAME].tobytes(), 1, 1))
+            for i in range(0, len(pcm), SAMPLES_PER_FRAME)]
 
 
 def _load_resampled_wav(filename: Path, max_seconds: float) -> list[protocol_encoder.OutputAudio]:

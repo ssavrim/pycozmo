@@ -1,7 +1,6 @@
 # mypy: disable-error-code="arg-type,assignment,dict-item,operator"
 # These tests drive the code with simple stand-ins for the client, the robot packets and the clips.
 import struct
-import subprocess
 import threading
 from unittest.mock import patch
 
@@ -205,46 +204,50 @@ def test_object_connection_request():
         client.set_object_connection(42, slot=4)
 
 
-def test_decode_wem_converts_stereo_and_rate():
-    import wave
-
-    def fake_decoder(command, **kwargs):
-        with wave.open(command[2], 'wb') as dest:
-            dest.setnchannels(2)
-            dest.setsampwidth(2)
-            dest.setframerate(44100)
-            dest.writeframes(struct.pack('<8h', -32768, -32768, 0, 0, 200, 200, 100, 100))
-    with patch('pycozmo.audio.subprocess.run', side_effect=fake_decoder):
-        packets = audio.load_wem('voice.wem')
-    assert len(packets) == 1
-    assert packets[0].samples[:2] == audio.bytes_to_cozmo(struct.pack('<2h', -32768, 200), 1, 1)[:2]
+def _wem(format_tag, channels, rate, data, fmt_extra=b""):
+    """ WEM file; IMA ADPCM blocks are 0x24 bytes per channel. """
+    fmt = struct.pack('<HHIIHHHH', format_tag, channels, rate, 0, 0x24 * channels, 4, 2, 0) + fmt_extra
+    body = b'WAVE' + b'fmt ' + struct.pack('<I', len(fmt)) + fmt + b'data' + struct.pack('<I', len(data)) + data
+    return b'RIFF' + struct.pack('<I', len(body)) + body
 
 
-def test_decode_wem_reports_missing_decoder():
-    with patch('pycozmo.audio.subprocess.run', side_effect=FileNotFoundError):
-        with pytest.raises(ValueError, match='executable not found'):
-            audio.load_wem('voice.wem')
+def _ima_blocks(levels):
+    """ IMA ADPCM blocks of constant levels (code 0 at step index 0 adds nothing). """
+    return b''.join(struct.pack('<hbB', level, 0, 0) + bytes(32) for level in levels)
 
 
-def test_decode_wem_reports_decoder_timeout():
-    with patch('pycozmo.audio.subprocess.run', side_effect=subprocess.TimeoutExpired('vgmstream', 20)):
-        with pytest.raises(ValueError, match='decoding failed'):
-            audio.load_wem('voice.wem')
+def test_load_wem_mixes_channels_and_resamples(tmp_path):
+    path = tmp_path / 'voice.wem'
+    # Stereo blocks alternate between the channels: 0.5 s at 44,100 Hz.
+    blocks = 345
+    path.write_bytes(_wem(0x0002, 2, 44100, _ima_blocks([1000, 3000] * blocks)))
+    packets = audio.load_wem(str(path))
+    count = (blocks * 64 * audio.SAMPLE_RATE + 44099) // 44100
+    assert len(packets) == (count + audio.SAMPLES_PER_FRAME - 1) // audio.SAMPLES_PER_FRAME
+    assert packets[0].samples[100] == audio.encode_sample(2000)
 
 
-def test_decode_wem_rejects_audio_over_duration_limit():
-    import wave
+def test_load_wem_rejects_data_that_cannot_be_decoded(tmp_path):
+    path = tmp_path / 'voice.wem'
+    path.write_bytes(b'RIFF\x04\0\0\0WAVX')
+    with pytest.raises(ValueError, match='decoding failed'):
+        audio.load_wem(str(path))
 
-    def fake_decoder(command, **_kwargs):
-        with wave.open(command[2], 'wb') as dest:
-            dest.setnchannels(1)
-            dest.setsampwidth(2)
-            dest.setframerate(22050)
-            dest.writeframes(bytes(22050 * 2))
 
-    with patch('pycozmo.audio.subprocess.run', side_effect=fake_decoder):
-        with pytest.raises(ValueError, match='duration'):
-            audio.load_wem('voice.wem', max_seconds=0.5)
+def test_load_wem_names_the_codebooks_download(tmp_path, monkeypatch):
+    from pycozmo.audiokinetic import exception
+    monkeypatch.setenv('PYCOZMO_DIR', str(tmp_path))
+    path = tmp_path / 'voice.wem'
+    path.write_bytes(_wem(0xffff, 1, 22050, bytes(64), fmt_extra=bytes(0x42 - 16)))
+    with pytest.raises(exception.AudioKineticIOError, match='pycozmo_resources download'):
+        audio.load_wem(str(path))
+
+
+def test_load_wem_rejects_audio_over_duration_limit(tmp_path):
+    path = tmp_path / 'voice.wem'
+    path.write_bytes(_wem(0x0002, 1, 22050, _ima_blocks([0] * 200)))
+    with pytest.raises(ValueError, match='duration'):
+        audio.load_wem(str(path), max_seconds=0.5)
 
 
 def test_play_anim_ppclip_places_keyframes_on_consecutive_frames():
