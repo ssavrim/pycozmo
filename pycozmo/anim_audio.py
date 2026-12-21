@@ -445,7 +445,8 @@ class AnimAudioRenderer:
             samples = _one_pole(samples, _filter_alpha(seg.lpf, False), False)
         if seg.hpf > 0:
             samples = _one_pole(samples, _filter_alpha(seg.hpf, True), True)
-        return samples * np.float32(10.0 ** (seg.volume_db / 20.0))
+        scaled: np.ndarray = samples * np.float32(10.0 ** (seg.volume_db / 20.0))
+        return scaled
 
     def _render_voice(self, voice: Voice, limit: int, offset: float, log: List[str]) -> np.ndarray:
         """ Samples of a voice, at most ``limit`` long; ``offset`` skips a fraction of the first segment. """
