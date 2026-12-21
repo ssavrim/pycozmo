@@ -20,7 +20,7 @@ HEADER = {"version": 2381, "wifiSig": "a" * 40, "rtipSig": "b" * 40, "bodySig": 
 
 @pytest.fixture
 def tool(monkeypatch):
-    path = Path(__file__).resolve().parents[2] / "tools" / "pycozmo_update.py"
+    path = Path(__file__).resolve().parents[1] / "tools" / "update.py"
     spec = importlib.util.spec_from_file_location("update_tool", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -157,7 +157,7 @@ def test_confirmed_image_is_the_one_sent(tool, tmp_path, monkeypatch):
     path = tmp_path / "cozmo.safe"
     confirmed = safe_bytes(6)
     path.write_bytes(confirmed)
-    monkeypatch.setattr("sys.argv", ["pycozmo_update.py", str(path)])
+    monkeypatch.setattr("sys.argv", ["pycozmo_update", str(path)])
 
     def replace_file_then_confirm(_):
         path.write_bytes(safe_bytes(4, header=dict(HEADER, version=9999)))
@@ -210,7 +210,7 @@ def test_size_limit_fits_chunk_ids(tool):
 def run_main(tool, tmp_path, monkeypatch, answer):
     path = tmp_path / "cozmo.safe"
     path.write_bytes(safe_bytes())
-    monkeypatch.setattr("sys.argv", ["pycozmo_update.py", str(path)])
+    monkeypatch.setattr("sys.argv", ["pycozmo_update", str(path)])
     monkeypatch.setattr("builtins.input", Mock(**answer))
     update = Mock()
     monkeypatch.setattr(tool, "update", update)
@@ -241,7 +241,7 @@ def test_confirmed_update(tool, tmp_path, monkeypatch):
 def test_signature_dump_needs_no_confirmation(tool, tmp_path, monkeypatch, capsys):
     path = tmp_path / "cozmo.safe"
     path.write_bytes(safe_bytes())
-    monkeypatch.setattr("sys.argv", ["pycozmo_update.py", "-s", str(path)])
+    monkeypatch.setattr("sys.argv", ["pycozmo_update", "-s", str(path)])
     with pytest.raises(SystemExit) as e:
         tool.main()
     assert e.value.code == 0

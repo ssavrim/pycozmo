@@ -75,7 +75,7 @@ The commands are `('wheels', left, right)` in mm/s, `('stop',)`, `('react', situ
 
 ## Validation on a robot
 
-`tools/pycozmo_validate.py --tests edges`, on a table, with a hand under the robot: the robot was put about 15 cm from the
+`python -m pycozmo.tools.validate --tests edges`, on a table, with a hand under the robot: the robot was put about 15 cm from the
 edge, facing it, and drove at 15 mm/s, stopping at the first cliff flag. The drop was seen after 157 mm, one edge was noted
 and 16 poses recorded; at the drop the memory gave a backup room of 100 mm and `can_turn` was false (the edge was too close
 to turn). `CliffRetreat` then ended with `safe`: the operator saw the robot back off and turn away, with its wheels still on

@@ -197,7 +197,12 @@ def test_object_connection_request():
     with patch.object(client.conn, 'send') as send:
         client.set_object_connection(42)
         packet = send.call_args.args[0]
-        assert packet.factory_id == 42 and packet.connect
+        assert (packet.factory_id, packet.object_id) == (42, 1)
+        client.set_object_connection(0, slot=3)
+        packet = send.call_args.args[0]
+        assert packet.to_bytes() == b"\x00\x00\x00\x00\x03"
+    with pytest.raises(ValueError):
+        client.set_object_connection(42, slot=4)
 
 
 def test_decode_wem_converts_stereo_and_rate():

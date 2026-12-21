@@ -2,7 +2,7 @@
 Checks on resources prepared from the Cozmo application 3.4.0.
 
 Skipped unless PYCOZMO_TEST_RESOURCES names a resource directory prepared with
-``pycozmo_resources.py prepare``. Rendering sound also needs VGMSTREAM_CLI or
+``pycozmo_resources prepare``. Rendering sound also needs VGMSTREAM_CLI or
 vgmstream-cli on the PATH.
 """
 

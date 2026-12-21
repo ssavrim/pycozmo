@@ -42,7 +42,7 @@ The body controller is in charge of:
 - lift motor and encoder
 - backpack LEDs
 - backpack button (on newer models only)
-- Bluetooth LE communication (to cubes and charging platform)
+- radio communication with cubes and charging platforms
 - IR LED
 - cliff sensor
 - batter charging
@@ -50,13 +50,15 @@ The body controller is in charge of:
 The body is powered on with the `Enable` message. The `BodyInfo` message communicates the body hardware version, 
 serial number, and color.
 
-Cubes use Nordic nRF31512 MCU. They are communicated with over Bluetooth LE and provide access to:
+Cubes are communicated with over a proprietary Nordic radio protocol (not Bluetooth LE) and provide access to:
 - LEDs
 - Accelerometers
 - Battery voltage
 
-Some charging platforms (aka "pads") can be communicated with over Bluetooth LE. They contains 3 RGB LEDs that can be
+Some charging platforms (aka "pads") can be communicated with in the same way. They contain 3 RGB LEDs that can be
 controlled, similar to cube LEDs.
+
+See [Object Radio](object_radio.md) for details.
 
 The following sections provide more details on the use of each function.
 
@@ -179,6 +181,14 @@ The motor can be stopped using the `StopAllMotors` message.
 
 The robot measures the angle of the lift, relative to its lowest possible position. It is calibrated similar to the
 head motor.
+
+The robot protects the head and lift motors from burning out. If a motor works against a load for about 2 seconds,
+for example when the lift is held by hand, the robot either recalibrates the motor or disables it, so that it can be
+moved freely. When it disables a motor, it sends a `MotorAutoEnabled` message with `enabled` false, and another one
+with `enabled` true when it re-enables the motor, about 2 seconds after the motor has stopped moving. In tests, the
+lift was disabled and re-enabled, and the head was recalibrated instead. PyCozmo reports these messages with the
+`EvtHeadMotorEnabledChange` and `EvtLiftMotorEnabledChange` events and the `head_motor_enabled` and
+`lift_motor_enabled` client attributes.
 
 See `examples/extremes.py` for example usage.
 
@@ -361,14 +371,15 @@ data set to all-zeros. The robot confirms firmware update completion by sending 
 repeats the last chunk ID and has a `status` field set to 10.
 
 
-Bluetooth LE
+Object Radio
 ------------
 
-"Objects", that can be connected to over Bluetooth LE announce their availability with an `ObjectAvailable` message
+"Objects", that can be connected to over radio announce their availability with an `ObjectAvailable` message
 periodically. The `ObjectAvailable` message contains the object type (e.g. light cube 1, 2, 3 or charging pad) and
 the object factory ID which identifies it uniquely.
 
-The `ObjectConnect` message is used to initiate or terminate a connection to objects, using their factory ID.
+The `ObjectConnect` message is used to connect an object to one of 4 slots (0-3), using its factory ID. Factory ID 0
+disconnects the object in a slot.
 
 Connection establishment and termination is announced with the `ObjectConnectionState` message. It contains a temporary
 "object ID" that is used to identify the object for the duration of the connection with it.
@@ -382,8 +393,8 @@ Cubes have 4 RGB LEDs that can be controlled individually.
 A cube has to be "selected" first, using the `CubeId` message. A subsequent `CubeLights` message sets the state of all
 4 cube LEDs.
 
-Cubes can be programmed to perform simple LED light animations autonomously using the `LightState` structure and the
-`CubeId.rotation_period_frames` field.
+Simple LED light animations can be programmed using the `LightState` structure and the
+`CubeId.rotation_period_frames` field. The robot runs them and sends the resulting colors to the cube.
 
 See `examples/cube_lights.py` and `examples/cube_light_animation.py` for example usage.
 
@@ -397,15 +408,15 @@ Cube battery voltage is communicated periodically with `ObjectPowerLevel` messag
 Cube Accelerometers
 -------------------
 
-Cube accelerometer value reception can be enabled with the `StreamObjectAccel` message and are communicated every 30 ms
-with the `ObjectAccel` message.
+Cube accelerometer value reception can be enabled with the `StreamObjectAccel` message. Values are communicated about
+every 35 ms with the `ObjectAccel` message.
 
-In addition, the robot performs basic cube accelerometer ata processing and provides basic events with the following
+In addition, the robot performs basic cube accelerometer data processing and provides basic events with the following
 messages:  
 
 - `ObjectMoved`
 - `ObjectStoppedMoving`
-- `ObjectUpAxisChnaged`
+- `ObjectUpAxisChanged`
 - `ObjectTapped`
 - `ObjectTapFiltered`
 

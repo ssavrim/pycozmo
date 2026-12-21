@@ -2,7 +2,7 @@
 
 An [MCP](https://modelcontextprotocol.io/) (Model Context Protocol) server that lets an AI assistant use a Cozmo robot:
 look through the camera, move in short bounded steps, light the backpack and the cubes, play animations and talk.
-Implemented by `pycozmo.mcp_server` and `tools/pycozmo_mcp.py`. It is not part of the original application: it is a way to
+Implemented by `pycozmo.mcp_server` and `pycozmo/tools/mcp.py`. It is not part of the original application: it is a way to
 use PyCozmo.
 
 Confidence: **Specified** (tested), **Validated** (done on a robot), **Not done**.
@@ -11,7 +11,7 @@ Confidence: **Specified** (tested), **Validated** (done on a robot), **Not done*
 
 ```bash
 pip install pycozmo[mcp]            # the MCP SDK (2.x) is an optional dependency
-pycozmo_mcp.py [--no-drive] [--max-speed MMPS] [--max-drive MM]
+pycozmo_mcp [--no-drive] [--max-speed MMPS] [--max-drive MM]
 ```
 
 The computer must be on the Wi-Fi network of the robot (`Cozmo_XXXXXX`) when the assistant calls `connect`. The server
@@ -19,7 +19,7 @@ talks on its standard input and output: **nothing listens on the network**. To g
 MCP server of the client; for Claude Code:
 
 ```bash
-claude mcp add pycozmo -- /path/to/.venv/bin/python /path/to/tools/pycozmo_mcp.py
+claude mcp add pycozmo -- /path/to/.venv/bin/pycozmo_mcp
 ```
 
 Other clients take the same command in their configuration (`"command"` and `"args"`). `--no-drive` disables the wheels

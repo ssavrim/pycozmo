@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """
 
 Validation of animation playback on a Cozmo robot.
@@ -9,10 +8,10 @@ messages of docs/specs/animation-stream.md, and, when available, face animations
 
 Connect the computer to the robot's Wi-Fi, then:
 
-    pycozmo_validate.py                                  # event, head, lift, body
-    pycozmo_validate.py --tests arcs                     # arc investigation only
-    pycozmo_validate.py --resources DIR                  # + face animation and a full clip
-    pycozmo_validate.py --resources DIR --vgmstream PATH # + sound
+    python -m pycozmo.tools.validate                                    # event, head, lift, body
+    python -m pycozmo.tools.validate --tests arcs                       # arc investigation only
+    python -m pycozmo.tools.validate --resources DIR                    # + face animation and a full clip
+    python -m pycozmo.tools.validate --resources DIR --vgmstream PATH   # + sound
 
 DIR is a prepared resource directory (with cozmo_resources/), or a directory with
 obb/assets/cozmo_resources/.

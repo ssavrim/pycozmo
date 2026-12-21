@@ -3,6 +3,12 @@ Revision History
 
 Unreleased
 ----------
+- Merged upstream PyCozmo up to 56e8aa7 (#109 to #112). The fork's tools moved into `pycozmo.tools` too:
+    `pycozmo_mcp` and `pycozmo_tts_dataset` are installed as commands, and the robot validation and marker evaluation
+    tools are run with `python -m pycozmo.tools.validate` and `python -m pycozmo.tools.markers_eval`.
+    `Client.set_object_connection(factory_id, slot=1)` takes the object slot 0-3 instead of the `connect` flag (the
+    default sends the same byte as `connect=True`; factory ID 0 frees the slot). `MotorAutoEnabled` was already
+    declared by the fork; upstream's head and lift motor enabled state and events only report it and drive nothing.
 - Rebased on upstream PyCozmo of 2026-12-21. The fork follows upstream's names: `pycozmo.objects`, `DriveArc`
     (0x33, formerly `TurnInPlaceAtSpeed`) and `AnimBody.radius_mm` (formerly `curvature_radius_mm`, still 0x7fff,
     straight, by default). Audio uses upstream's `audio.encode_sample()` (the animation sounds too) and `load_wav()`
@@ -253,6 +259,13 @@ Unreleased
 - Renamed the pycozmo.object module to pycozmo.objects, so that it doesn't shadow the built-in object.
 - Robot debug messages with arguments that don't match their format are now logged instead of raising an
     exception.
+- Added the MotorAutoEnabled message, sent when the robot disables or re-enables the head or lift motor, and the
+    EvtHeadMotorEnabledChange and EvtLiftMotorEnabledChange events (thanks to kellentow).
+- The tools are now in the pycozmo.tools package and are installed as commands without the .py extension, e.g.
+    "pycozmo_resources download" instead of "pycozmo_resources.py download". pycozmo_anim is now installed too.
+- The last ObjectConnect argument is now object_id, the connection slot 0-3. It was a connect flag before.
+- pycozmo_dump and pycozmo_replay now support --help instead of treating it as a file or interface name.
+- The protocol generator is now run with "python -m pycozmo.tools.protocol_generator" from any directory.
 
 v0.9.0 (Nov 15, 2026)
 ---------------------

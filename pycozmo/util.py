@@ -862,7 +862,7 @@ def check_assets() -> None:
     if not os.path.exists(asset_dir / "resources.txt"):
         raise exception.ResourcesNotFound(
             f"Resources not found in {asset_dir} . Prepare them from the Cozmo application with "
-            f"'pycozmo_resources.py prepare <file>'.")
+            f"'pycozmo_resources prepare <file>'.")
 
 
 def get_cozmo_anim_dir() -> pathlib.Path:

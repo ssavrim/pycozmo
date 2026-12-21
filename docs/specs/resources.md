@@ -1,7 +1,7 @@
 # Resources
 
 Specification of the preparation of Cozmo resources from the user's copy of the Cozmo
-Android application. Implemented by `pycozmo.resources` and `tools/pycozmo_resources.py`.
+Android application. Implemented by `pycozmo.resources` and `pycozmo/tools/resources.py`.
 
 PyCozmo does not include any resource of the application. The user supplies the
 application package; PyCozmo extracts the data it reads (animations, configuration,
@@ -50,7 +50,7 @@ Ways to get them, none of which needs a phone on the user's desk:
   adb shell pm path com.anki.cozmo                                  # the path of the APK, base.apk
   adb pull <path of the APK> cozmo-3.4.0.apk
   adb pull /sdcard/Android/obb/com.anki.cozmo/main.1204.com.anki.cozmo.obb
-  pycozmo_resources.py prepare cozmo-3.4.0.apk --obb main.1204.com.anki.cozmo.obb
+  pycozmo_resources prepare cozmo-3.4.0.apk --obb main.1204.com.anki.cozmo.obb
   ```
 
   On recent versions of Android the folder `Android/obb` may not be readable by `adb pull`; copying it out with a file
@@ -134,6 +134,6 @@ Resources prepared with unverified packages (see the manifest warnings) are untr
 
 ## Command line
 
-`pycozmo_resources.py [--dest DIR] status | prepare SOURCE [--obb FILE] [--force]
+`pycozmo_resources [--dest DIR] status | prepare SOURCE [--obb FILE] [--force]
 [--include-firmware] [--allow-other-version] [--allow-other-signer] [--allow-unverified] | verify | remove`.
 `download` only explains how to use `prepare`.

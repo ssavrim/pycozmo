@@ -66,7 +66,7 @@ events of other animations are ignored.
 
 ## Validation on a robot
 
-`tools/pycozmo_validate.py` plays these messages on a robot and measures the result with
+`python -m pycozmo.tools.validate` plays these messages on a robot and measures the result with
 `RobotState` (see its help for the tests). Results with firmware 2381, body HW 5:
 
 | Item | Result |

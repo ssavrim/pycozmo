@@ -37,6 +37,8 @@ __all__ = [
     "EvtCliffDetectedChange",
     "EvtRobotWheelsMovingChange",
     "EvtChargerOOSChange",
+    "EvtHeadMotorEnabledChange",
+    "EvtLiftMotorEnabledChange",
     "EvtRobotStateUpdated",
     "EvtRobotOrientationChange",
     "EvtRobotTapped",
@@ -146,6 +148,14 @@ class EvtRobotWheelsMovingChange(Event):
 
 class EvtChargerOOSChange(Event):
     pass
+
+
+class EvtHeadMotorEnabledChange(Event):
+    """ Triggered when the robot disables or re-enables the head motor, e.g. after it was forced out of position. """
+
+
+class EvtLiftMotorEnabledChange(Event):
+    """ Triggered when the robot disables or re-enables the lift motor, e.g. after it was forced out of position. """
 
 
 STATUS_EVENTS = {

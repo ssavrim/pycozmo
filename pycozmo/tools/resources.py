@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """
 
 Cozmo resource manager.
@@ -69,7 +68,7 @@ def do_status(args: argparse.Namespace) -> int:
     if codebooks.exists():
         print(f"WWise Vorbis codebooks found in {codebooks}")
     else:
-        print(f"WWise Vorbis codebooks NOT found in {codebooks}. Run 'pycozmo_resources.py download' to fetch them.")
+        print(f"WWise Vorbis codebooks NOT found in {codebooks}. Run 'pycozmo_resources download' to fetch them.")
     if not (root / "resources.txt").exists():
         print(f"Resources NOT found in {root}")
         return 1
@@ -134,7 +133,7 @@ def do_download(args: argparse.Namespace) -> int:
         print(f"WWise Vorbis codebooks downloaded successfully in {codebooks}")
     print("PyCozmo no longer fetches the Cozmo application from a third-party mirror.\n"
           "Obtain the Cozmo Android application 3.4.0 (XAPK, or APK and main.1204.com.anki.cozmo.obb), then run:\n"
-          "  pycozmo_resources.py prepare <file> [--obb <obb file>]\n"
+          "  pycozmo_resources prepare <file> [--obb <obb file>]\n"
           "docs/specs/resources.md explains how to get the files, for example from an Android emulator.")
     return 0
 

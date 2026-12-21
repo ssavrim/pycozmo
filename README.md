@@ -93,7 +93,7 @@ Actuators:
 
 On-board functions (see [docs/functions.md](docs/functions.md) for details):
 - [x] Wi-Fi AP
-- [x] Bluetooth LE
+- [x] Cube and charging platform radio
 - [x] Localization
 - [x] Path tracking
 - [x] NV RAM storage
@@ -130,24 +130,29 @@ If you have ideas for other functionality [share them via GitHub](https://github
 Tools
 -----
 
-- [pycozmo_app.py](tools/pycozmo_app.py) - an alternative Cozmo application, implementing off-board functions
+The tools are installed as commands with PyCozmo.
+
+- [pycozmo_app](pycozmo/tools/app.py) - an alternative Cozmo application, implementing off-board functions
     ([video](https://youtu.be/gMEc6RzIm-E)).
-- [pycozmo_dump.py](tools/pycozmo_dump.py) - a command-line application that can read and annotate Cozmo communication
+- [pycozmo_dump](pycozmo/tools/dump.py) - a command-line application that can read and annotate Cozmo communication
     from [pcap files](https://en.wikipedia.org/wiki/Pcap) or capture it live using
     [pypcap](https://github.com/pynetwork/pypcap).
-- [pycozmo_replay.py](tools/pycozmo_replay.py) - a basic command-line application that can replay .pcap files back to
+- [pycozmo_replay](pycozmo/tools/replay.py) - a basic command-line application that can replay .pcap files back to
     Cozmo.
-- [pycozmo_tts_dataset.py](tools/pycozmo_tts_dataset.py) - builds a speech dataset of Cozmo's voice from captures of
+- [pycozmo_tts_dataset](pycozmo/tools/tts_dataset.py) - builds a speech dataset of Cozmo's voice from captures of
     the Cozmo app talking to the robot (see [docs/tts_dataset.md](docs/tts_dataset.md)).
-- [pycozmo_anim.py](tools/pycozmo_anim.py) - a tool for examining and manipulating animation files.
-- [pycozmo_update.py](tools/pycozmo_update.py) - a tool for over-the-air (OTA) updates of Cozmo's firmware.
-- [pycozmo_protocol_generator.py](tools/pycozmo_protocol_generator.py) - a tool for generating Cozmo protocol encoder
-    code.
-- [pycozmo_mcp.py](tools/pycozmo_mcp.py) - an [MCP](https://modelcontextprotocol.io/) server that lets an AI assistant look
-    through Cozmo's camera, move it in short bounded steps, light it and make it talk
+- [pycozmo_anim](pycozmo/tools/anim.py) - a tool for examining and manipulating animation files.
+- [pycozmo_update](pycozmo/tools/update.py) - a tool for over-the-air (OTA) updates of Cozmo's firmware.
+- [pycozmo_mcp](pycozmo/tools/mcp.py) - an [MCP](https://modelcontextprotocol.io/) server that lets an AI assistant
+    look through Cozmo's camera, move it in short bounded steps, light it and make it talk
     ([specification](docs/specs/mcp-server.md); `pip install pycozmo[mcp]`).
+- [protocol_generator](pycozmo/tools/protocol_generator.py) - a development tool for generating Cozmo protocol encoder
+    code, run with `python -m pycozmo.tools.protocol_generator`. It is not installed as a command.
+- [validate](pycozmo/tools/validate.py) and [markers_eval](pycozmo/tools/markers_eval.py) - development tools that
+    check animation playback on a robot and measure marker recognition, run with `python -m pycozmo.tools.validate`
+    and `python -m pycozmo.tools.markers_eval`.
 
-**Note**: PyCozmo and `pycozmo_protocol_generator.py` in particular could be used as a base for creating a Cozmo protocol
+**Note**: PyCozmo and its protocol generator in particular could be used as a base for creating a Cozmo protocol
 encoder code generator for languages other than Python (C/C++, Java, etc.).
  
 
@@ -290,8 +295,8 @@ own copy of the Cozmo Android application 3.4.0 (an XAPK, or the APK with
 `main.1204.com.anki.cozmo.obb`, or the OBB alone):
 
 ```bash
-pycozmo_resources.py prepare cozmo-3.4.0.xapk      # or: prepare app.apk --obb main.1204.com.anki.cozmo.obb
-pycozmo_resources.py verify
+pycozmo_resources prepare cozmo-3.4.0.xapk      # or: prepare app.apk --obb main.1204.com.anki.cozmo.obb
+pycozmo_resources verify
 ```
 
 The files are not downloaded by PyCozmo. If you do not have them, `docs/specs/resources.md` explains how to get them

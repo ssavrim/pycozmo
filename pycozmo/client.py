@@ -140,6 +140,9 @@ class Client(event.Dispatcher):
         self.robot_moving = False
         self.robot_on_charger = False
         self.robot_charging = False
+        # Whether the head and lift motors are enabled. The robot disables them when they are forced out of position.
+        self.head_motor_enabled = True
+        self.lift_motor_enabled = True
         # Animation state
         self.num_anim_bytes_played = 0
         self.num_audio_frames_played = 0
@@ -182,6 +185,7 @@ class Client(event.Dispatcher):
         self.add_handler(protocol_encoder.DebugData, self._on_debug_data)
         self.add_handler(protocol_encoder.AnimationEvent, self._on_animation_event)
         self.add_handler(protocol_encoder.NvStorageOpResult, self._on_nv_storage_op_result)
+        self.add_handler(protocol_encoder.MotorAutoEnabled, self._on_motor_auto_enabled)
         self.add_handler(event.EvtRobotPickedUpChange, self._on_robot_picked_up)
         self.add_handler(event.EvtRobotWheelsMovingChange, self._on_robot_moving)
         self.add_handler(event.EvtRobotOnChargerChange, self._on_robot_on_charger)
@@ -484,6 +488,15 @@ class Client(event.Dispatcher):
         del cli
         self.robot_charging = state
 
+    def _on_motor_auto_enabled(self, cli: Any, pkt: protocol_encoder.MotorAutoEnabled) -> None:
+        del cli
+        if pkt.motor_id == protocol_encoder.MotorID.MOTOR_HEAD:
+            self.head_motor_enabled = pkt.enabled
+            self.dispatch(event.EvtHeadMotorEnabledChange, self, pkt.enabled)
+        elif pkt.motor_id == protocol_encoder.MotorID.MOTOR_LIFT:
+            self.lift_motor_enabled = pkt.enabled
+            self.dispatch(event.EvtLiftMotorEnabledChange, self, pkt.enabled)
+
     def _on_animation_state(self, cli: Any, pkt: protocol_encoder.AnimationState) -> None:
         del cli
         self.num_anim_bytes_played = pkt.num_anim_bytes_played
@@ -526,13 +539,16 @@ class Client(event.Dispatcher):
             if current and (pkt.factory_id == 0 or current["factory_id"] == pkt.factory_id):
                 del self.connected_objects[pkt.object_id]
 
-    def set_object_connection(self, factory_id: int, connect: bool = True) -> None:
-        """Request a connection to a discovered cube or other Bluetooth object.
+    def set_object_connection(self, factory_id: int, slot: int = 1) -> None:
+        """Connect a discovered cube or charging platform to one of the robot's 4 object slots (0-3).
 
-        Completion is asynchronous; listen for ObjectConnectionState and use its
-        object_id when addressing the cube. Some robots reuse a single object slot.
+        A factory ID of 0 disconnects the object in the slot. The default slot 1 is the byte that the former
+        ``connect=True`` argument sent. Completion is asynchronous; listen for ObjectConnectionState and use its
+        object_id when addressing the cube.
         """
-        self.conn.send(protocol_encoder.ObjectConnect(factory_id=factory_id, connect=connect))
+        if isinstance(slot, bool) or not isinstance(slot, int) or not 0 <= slot <= 3:
+            raise ValueError("slot must be an integer in 0..3")
+        self.conn.send(protocol_encoder.ObjectConnect(factory_id=factory_id, object_id=slot))
 
     def set_cube_lights(self, object_id: int, states: Any, *, rotation_period_frames: int = 0,
                         gamma: int | None = CUBE_GAMMA) -> None:

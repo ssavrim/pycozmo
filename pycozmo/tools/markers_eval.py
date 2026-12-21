@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """
 
 Measure the recognition of the markers on synthetic images made from the library of the prepared resources.

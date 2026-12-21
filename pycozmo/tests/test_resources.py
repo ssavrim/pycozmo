@@ -311,13 +311,13 @@ def test_other_options_do_not_allow_unverified(tmp_path):
 
 @pytest.mark.parametrize("flag", [False, True])
 def test_command_line_allow_unverified(tmp_path, monkeypatch, flag):
-    path = Path(__file__).resolve().parents[2] / "tools" / "pycozmo_resources.py"
+    path = Path(__file__).resolve().parents[1] / "tools" / "resources.py"
     spec = importlib.util.spec_from_file_location("resources_tool", path)
     assert spec is not None and spec.loader is not None
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
     source = xapk(tmp_path / "c.xapk")
-    argv = ["pycozmo_resources.py", "--dest", str(tmp_path / "a"), "prepare", str(source)]
+    argv = ["pycozmo_resources", "--dest", str(tmp_path / "a"), "prepare", str(source)]
     monkeypatch.setattr("sys.argv", argv + (["--allow-unverified"] if flag else []))
     with pytest.raises(SystemExit) as e:
         tool.main()

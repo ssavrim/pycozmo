@@ -16,7 +16,7 @@ from pycozmo.protocol_ast import FrameType
 
 APP = (b"\xac\x1f\x01\x02", 50000)
 ROBOT = (b"\xac\x1f\x01\x01", 5551)
-TOOL = pathlib.Path(__file__).resolve().parents[2] / "tools" / "pycozmo_tts_dataset.py"
+TOOL = pathlib.Path(__file__).resolve().parents[1] / "tools" / "tts_dataset.py"
 
 
 def _tone(amplitude: int) -> bytes:

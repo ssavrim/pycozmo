@@ -10,7 +10,7 @@ The Cozmo app synthesizes Cozmo's voice on the mobile device and streams it to t
 `OutputSilence` packets for silent frames. A capture of this traffic therefore holds the exact audio
 sent to the speaker, without microphone or room noise.
 
-`tools/pycozmo_tts_dataset.py` rebuilds that audio from one or more captures, cuts it into
+`pycozmo_tts_dataset` (`pycozmo/tools/tts_dataset.py`) rebuilds that audio from one or more captures, cuts it into
 utterances at pauses and writes a dataset in LJSpeech format, that TTS training recipes such as
 [Piper](https://github.com/rhasspy/piper) accept:
 
@@ -47,7 +47,7 @@ Building the Dataset
 List the utterances found, with the sentence each one would get:
 
 ```
-$ pycozmo_tts_dataset.py -l -t sentences.txt session1.pcap session2.pcap
+$ pycozmo_tts_dataset -l -t sentences.txt session1.pcap session2.pcap
 ```
 
 If the number of utterances does not match the number of sentences:
@@ -61,7 +61,7 @@ If the number of utterances does not match the number of sentences:
 Then write the dataset:
 
 ```
-$ pycozmo_tts_dataset.py -t sentences.txt -o cozmo_tts_dataset session1.pcap session2.pcap
+$ pycozmo_tts_dataset -t sentences.txt -o cozmo_tts_dataset session1.pcap session2.pcap
 ```
 
 Without `-t`, only `wavs/` and `segments.csv` are written, to transcribe later.

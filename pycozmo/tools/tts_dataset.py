@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 """
 
 Build a speech dataset of Cozmo's voice from captures of the Cozmo app talking to the robot.

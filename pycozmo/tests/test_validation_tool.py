@@ -11,7 +11,7 @@ import pytest
 
 @pytest.fixture
 def validation_tool():
-    path = Path(__file__).resolve().parents[2] / "tools" / "pycozmo_validate.py"
+    path = Path(__file__).resolve().parents[1] / "tools" / "validate.py"
     spec = importlib.util.spec_from_file_location("validation_tool", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
