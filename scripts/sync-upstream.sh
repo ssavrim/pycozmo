@@ -35,14 +35,17 @@ previous_upstream() {
 }
 
 # Lines that upstream added under pycozmo/ since the previous merge and that HEAD's version of the file lacks.
+# Renames are followed, so a moved file only reports the lines that changed.
 missing_lines() {
     local old=$1 f
-    for f in $(git diff --name-only --diff-filter=AM "$old" "$UP" -- pycozmo/); do
-        git diff -U0 "$old" "$UP" -- "$f" | awk '/^\+\+\+ /{next} /^\+/{print substr($0, 2)}' > "$TMP/added"
+    git diff -M -U0 --diff-filter=AMR "$old" "$UP" \
+        | awk '/^\+\+\+ /{ f = substr($0, 7); next } /^\+/ && f ~ /^pycozmo\// { print f "\t" substr($0, 2) }' > "$TMP/added"
+    cut -f1 "$TMP/added" | sort -u | while read -r f; do
         git show "HEAD:$f" > "$TMP/head" 2>/dev/null || : > "$TMP/head"
         awk -v f="$f" 'function trim(s) { gsub(/^[ \t]+|[ \t\r]+$/, "", s); return s }
             NR == FNR { seen[trim($0)] = 1; next }
-            { l = trim($0); if (l != "" && !(l in seen)) print f ": " l }' "$TMP/head" "$TMP/added"
+            index($0, f "\t") == 1 { l = trim(substr($0, length(f) + 2)); if (l != "" && !(l in seen)) print f ": " l }' \
+            "$TMP/head" "$TMP/added"
     done
 }
 
