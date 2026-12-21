@@ -317,3 +317,10 @@ def test_preprocessed_clip_includes_sound(audio_dir):
     assert sum(isinstance(p, pe.OutputAudio) for p in frames[0]) == 1
     without = anim.PreprocessedClip.from_anim_clip(clip, audio=r, allowed_types=(ae.AnimHeadAngle,)).keyframes
     assert not any(isinstance(p, pe.OutputAudio) for ps in without.values() for p in ps)
+
+
+def test_animation_sound_encoding_matches_audio_encode_sample():
+    from pycozmo import audio
+    samples = np.arange(-32768, 32768, dtype=np.int16)
+    expected = np.array([audio.encode_sample(int(s)) for s in samples], dtype=np.uint8)
+    assert np.array_equal(anim_audio._encode_frames(samples), expected)

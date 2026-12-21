@@ -14,7 +14,7 @@ All values are little-endian.
 | 0x93 | `AnimHead` | host → robot | `uint16 duration_ms`, `int8 angle_deg` |
 | 0x94 | `AnimLift` | host → robot | `uint16 duration_ms`, `uint8 height_mm` |
 | 0x95 | `AnimEvent` | host → robot | `uint8 event_id` (`AnimEventType`) |
-| 0x99 | `AnimBody` | host → robot | `int16 speed`, `int16 curvature_radius_mm` |
+| 0x99 | `AnimBody` | host → robot | `int16 speed`, `int16 radius_mm` |
 | 0xd5 | `AnimationEvent` | robot → host | `uint32 timestamp`, `uint8 anim_id`, `uint8 event_id` (`AnimEventType`) |
 
 `AnimEventType`: `DEVICE_AUDIO_TRIGGER` = 0, `ENERGY_DRAINCUBE_END` = 1, `TAPPED_BLOCK` = 2.
@@ -26,13 +26,13 @@ milliseconds. Durations up to 65,535 ms are valid; animation data uses up to 8,9
 
 ### AnimBody
 
-| `curvature_radius_mm` | Motion | Unit of `speed` |
+| `radius_mm` | Motion | Unit of `speed` |
 | --- | --- | --- |
 | `0x7fff` | straight | mm/s |
 | `0` | turn in place | deg/s |
 | any other value | arc, signed radius (on firmware 2381 the robot drives a circle of about 2.05 times this radius, see below) | mm/s |
 
-The robot computes the wheel speeds. `AnimBody(speed=0, curvature_radius_mm=0x7fff)` stops.
+The robot computes the wheel speeds. `AnimBody(speed=0, radius_mm=0x7fff)` stops.
 
 ### AnimEvent, AnimationEvent
 

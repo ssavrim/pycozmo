@@ -25,8 +25,8 @@ float, signed or unsigned integer, boolean. The original does not keep the names
   message under another name (`LightStateCenter` is `BackpackLightsMiddle`, `LightStateSide` is `BackpackLightsTurnSignals`,
   `SetRobotVolume` is `SetAudioVolume`, `EnableCamera` is `ImageRequest`). Two deserve a note:
   - 0x33 is `DriveWheelsCurvature` in the original (speed, acceleration and a curvature radius in millimeters); PyCozmo
-    calls it `TurnInPlaceAtSpeed` and names the last field `direction`: it turns in place with the radius that the original
-    reserves for that.
+    called it `TurnInPlaceAtSpeed` with a last field `direction`, and upstream PyCozmo now declares it as `DriveArc`
+    with `speed`, `accel` and `radius_mm`.
   - The original `TurnInPlaceAtSpeed` is 0x3a (two floats, an angular speed and what follows); it is declared as
     `TurnInPlaceAtAngularSpeed` because the name is taken.
 
@@ -36,7 +36,7 @@ float, signed or unsigned integer, boolean. The original does not keep the names
 | 0x05 | SetPropSlot | ObjectConnect | 5 |
 | 0x11 | BackpackLightsTurnSignals | LightStateSide | variable |
 | 0x25 | GetManufacturingInfo | Enable | 0 |
-| 0x33 | DriveWheelsCurvature | TurnInPlaceAtSpeed | 10 |
+| 0x33 | DriveWheelsCurvature | DriveArc | 10 |
 | 0x39 | SetBodyAngle | TurnInPlace | 20 |
 | 0x3d | AppendPathSegmentLine | AppendPathSegLine | 28 |
 | 0x3e | AppendPathSegmentArc | AppendPathSegArc | 32 |
@@ -218,7 +218,7 @@ The 95, by what they are for (`>` to the robot, `<` from the robot):
 | **Paths and actions** (5): driving with `DriveWheels` is enough | `>0x3c` ClearPath, `>0x3e` AppendPathSegArc, `>0x40` TrimPath, `<0xc4` AcknowledgeAction, `>0x58` StartMotorCalibration |
 | **Settings and safety**: useful, not needed to drive; `RobotState` carries the cliff flag | `>0x54` SetCliffDetectThreshold, `>0x60` EnableStopOnCliff, `>0x63` EnableBraceWhenFalling, `>0x50` EnableMotorPower, `>0x51` SetMotionModelParams, `>0x53` PowerState, `<0xc0` CliffEvent, `<0xc1` PotentialCliff, `<0xd4` RobotStopped, `<0xd8` MotorAutoEnabled, `<0xc2` RobotDelocalized, `<0xb3` GoalPose |
 | **Cubes and accessories**: needed as soon as an application reacts to the cubes | `<0xb4` ObjectMoved, `<0xb5` ObjectStoppedMoving, `<0xb6` ObjectTapped, `<0xb9` ObjectTapFiltered, `<0xce` ObjectPowerLevel, `<0xd7` ObjectUpAxisChanged, `>0x0a` SetAccessoryDiscovery, `>0x4e` ObjectBeingCarried, `>0x62` ObjectConnectionStateToRobot, `>0x61` ForceDelocalizeSimulatedRobot (simulator) |
-| **Simple commands left to the user**: not sent by the library, but nothing prevents sending them | `>0xa9` ShutdownRobot, `>0x52` EnterSleepMode, `>0xae` WifiOff, `>0x8d` AbortAnimation, `>0x96` AnimEventToRTIP, `>0x02` BackpackSetLayer, `>0x01` AdjustTimestamp, `>0x33` TurnInPlaceAtSpeed, `>0x39` TurnInPlace, `>0x3a` TurnInPlaceAtAngularSpeed, `>0x38` HeadAngleUpdate, `>0x57` SetCameraParams, `>0x5a` CameraFOVInfo |
+| **Simple commands left to the user**: not sent by the library, but nothing prevents sending them | `>0xa9` ShutdownRobot, `>0x52` EnterSleepMode, `>0xae` WifiOff, `>0x8d` AbortAnimation, `>0x96` AnimEventToRTIP, `>0x02` BackpackSetLayer, `>0x01` AdjustTimestamp, `>0x33` DriveArc, `>0x39` TurnInPlace, `>0x3a` TurnInPlaceAtAngularSpeed, `>0x38` HeadAngleUpdate, `>0x57` SetCameraParams, `>0x5a` CameraFOVInfo |
 
 Where the library should not be extended: the first two categories (nothing above the declaration) and the debugging and
 inertial ones. Where it may be: the cubes, the settings and safety, and the simple commands, as an application needs them.

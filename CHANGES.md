@@ -3,6 +3,13 @@ Revision History
 
 Unreleased
 ----------
+- Rebased on upstream PyCozmo of 2026-12-21. The fork follows upstream's names: `pycozmo.objects`, `DriveArc`
+    (0x33, formerly `TurnInPlaceAtSpeed`) and `AnimBody.radius_mm` (formerly `curvature_radius_mm`, still 0x7fff,
+    straight, by default). Audio uses upstream's `audio.encode_sample()` (the animation sounds too) and `load_wav()`
+    resampling to 22,320 Hz. Our continuous angular turn is now `Client.turn_in_place_at_angular_speed()`, since
+    upstream's `Client.turn_in_place()` turns by an angle. Upstream's new motion methods go through the motion
+    safety of the fork. Host-side head and lift variability is kept. The WWise Vorbis codebooks are kept in
+    `$PYCOZMO_DIR/wwise`, out of the prepared resources, and `pycozmo_resources.py download` only fetches them.
 - Transport (#33) retries the outstanding window oldest first after 100 ms and every 33.3 ms thereafter.
     Partial acknowledgments preserve packet age, missed retries are skipped and stops retain priority.
     Clarify the outbound frame limit and the larger receive buffer. Verified offline only.
@@ -167,7 +174,7 @@ Unreleased
     drawn on the host. AnimBody's second field is the curvature radius: body motions are
     sent as-is (straight, in place, or arc) and stopped at the end, instead of host-computed
     wheel speeds with a wrong arc formula. Breaking: AnimHead/AnimLift lose the
-    variability argument and AnimBody.unknown becomes curvature_radius_mm.
+    variability argument and AnimBody.unknown becomes radius_mm.
 - Add AnimEvent (0x95) and AnimationEvent (0xd5); stream event keyframes and dispatch
     EvtAnimationEvent when the robot plays them.
 - Add pycozmo.anim_library.AnimationLibrary: clips, animation groups and triggers of the
@@ -198,7 +205,8 @@ Unreleased
 - Add optional local face recognition and motion detection via OpenCV.
 - Add optional eSpeak NG text-to-speech and cube light/accelerometer helpers.
 - Encode audio in the robot's 8-bit format without mu-law bias or +1 offset: silence
-    no longer becomes a +/-132 square wave and loud positive samples no longer flip sign.
+    no longer becomes a +/-132 square wave and loud positive samples no longer flip sign
+    (now upstream's audio.encode_sample()).
 - Keep a 14-frame lead of animation frames on the robot, regulated with
     AnimationState, so Wi-Fi jitter no longer interrupts audio playback.
 - Fix play_anim_ppclip padding: it inserted an empty frame after every keyframe,

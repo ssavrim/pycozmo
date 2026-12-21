@@ -26,8 +26,13 @@ class TestAnimationWire(unittest.TestCase):
             anim_encoder.AnimHeadAngle(duration_ms=1000, angle_deg=-20, variability_deg=4),
             anim_encoder.AnimLiftHeight(duration_ms=1500, height_mm=60, variability_mm=7),
         ])
-        pkts = PreprocessedClip.from_anim_clip(clip).keyframes[0]
-        self.assertEqual([pkt.to_bytes() for pkt in pkts], [b"\xe8\x03\xec", b"\xdc\x05\x3c"])
+        head, lift = PreprocessedClip.from_anim_clip(clip).keyframes[0]
+        # PyCozmo draws the variability on the host, like the original application: only the angle and the height
+        # vary.
+        assert isinstance(head, protocol_encoder.AnimHead) and isinstance(lift, protocol_encoder.AnimLift)
+        self.assertEqual([head.to_bytes()[:2], lift.to_bytes()[:2]], [b"\xe8\x03", b"\xdc\x05"])
+        self.assertLessEqual(abs(head.angle_deg + 20), 4)
+        self.assertLessEqual(abs(lift.height_mm - 60), 7)
 
     def test_turn_to_recorded_heading_sends_parameters(self) -> None:
         keyframe = anim_encoder.AnimTurnToRecordedHeading(

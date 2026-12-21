@@ -30,8 +30,8 @@ def test_head_and_lift_carry_16_bit_durations():
 
 def test_anim_body_layout_and_default():
     assert pe.AnimBody().id == 0x99
-    assert struct.unpack("<hh", pe.AnimBody(speed=-50, curvature_radius_mm=-300).to_bytes()) == (-50, -300)
-    assert pe.AnimBody().curvature_radius_mm == anim.BODY_STRAIGHT_RADIUS_MM
+    assert struct.unpack("<hh", pe.AnimBody(speed=-50, radius_mm=-300).to_bytes()) == (-50, -300)
+    assert pe.AnimBody().radius_mm == anim.BODY_STRAIGHT_RADIUS_MM
 
 
 def test_animation_event_messages():
@@ -69,8 +69,10 @@ def test_variability_is_drawn_in_range_and_clamped():
     ("POINT_TURN", 90, (90, 0)),
     (5000.0, 100, (100, 5000)),
     (-27450.0, -40, (-40, -27450)),
-    (40000.0, 50, (50, 0x7fff)),
-    (-40000.0, 50, (50, -0x8000)),
+    (40000.0, 50, (50, 32766)),
+    (-40000.0, 50, (50, -32767)),
+    (0.4, 50, (50, 1)),
+    (-0.4, 50, (50, -1)),
     ("120", 30, (30, 120)),
 ])
 def test_body_motion_command(radius, speed, expected):
@@ -81,10 +83,10 @@ def test_body_motion_is_sent_as_anim_body_and_stopped():
     frames = packets([ae.AnimBodyMotion(trigger_time_ms=100, duration_ms=500, radius_mm=5000.0, speed=100)])
     start, = frames[100]
     stop, = frames[600]
-    assert isinstance(start, pe.AnimBody) and (start.speed, start.curvature_radius_mm) == (100, 5000)
-    assert isinstance(stop, pe.AnimBody) and (stop.speed, stop.curvature_radius_mm) == (0, 0x7fff)
+    assert isinstance(start, pe.AnimBody) and (start.speed, start.radius_mm) == (100, 5000)
+    assert isinstance(stop, pe.AnimBody) and (stop.speed, stop.radius_mm) == (0, 0x7fff)
     # No wheel speeds are computed on the host any more.
-    assert not any(isinstance(p, (pe.DriveWheels, pe.TurnInPlaceAtSpeed)) for ps in frames.values() for p in ps)
+    assert not any(isinstance(p, (pe.DriveWheels, pe.DriveArc)) for ps in frames.values() for p in ps)
 
 
 def test_event_keyframes_are_streamed():

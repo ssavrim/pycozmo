@@ -384,16 +384,16 @@ def _filter_alpha(amount: float, highpass: bool) -> float:
 
 
 def _encode_frames(pcm: np.ndarray) -> np.ndarray:
-    """ Vectorized ``audio.u_law_encoding`` of int16 samples. """
+    """ Vectorized ``audio.encode_sample`` of int16 samples. """
     s = pcm.astype(np.int32)
-    sign = np.where(s < 0, 0x80, 0)
-    magnitude = np.where(s < 0, -s - 1, s)
-    high = magnitude >> 8
-    segment = np.zeros_like(high)
-    for bit in range(8):
-        segment = np.where(high >= (1 << bit), bit + 1, segment)
-    mantissa = np.where(segment == 0, magnitude >> 4, (magnitude >> (segment + 3)) & 0x0f)
-    result: np.ndarray = (sign | (segment << 4) | mantissa).astype(np.uint8)
+    magnitude = np.minimum(np.abs(s), 32767) >> 4
+    # Exponent: bit length of the magnitude minus 4, at least 0.
+    exponent = np.zeros_like(magnitude)
+    for bit in range(4, 11):
+        exponent = np.where(magnitude >= (1 << bit), bit - 3, exponent)
+    mantissa = (magnitude >> np.maximum(exponent - 1, 0)) & 0x0f
+    sign = np.where((s < 0) & (magnitude > 0), 0x80, 0)
+    result: np.ndarray = (sign | (exponent << 4) | mantissa).astype(np.uint8)
     return result
 
 

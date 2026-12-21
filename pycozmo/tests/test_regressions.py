@@ -23,16 +23,16 @@ def test_pcm_encoding_is_a_byte_for_all_16_bit_samples():
         samples = list(range(start, min(start + 744, 32768)))
         encoded = audio.bytes_to_cozmo(struct.pack(f'<{len(samples)}h', *samples), 1, 1)
         assert len(encoded) == 744
-        assert list(encoded[:len(samples)]) == [audio.u_law_encoding(s) for s in samples]
+        assert list(encoded[:len(samples)]) == [audio.encode_sample(s) for s in samples]
     # Silence is code 0 and positive/negative magnitudes are symmetric
     # (no bias, no +1).
-    assert audio.u_law_encoding(-32768) == 0xFF
-    assert audio.u_law_encoding(32767) == 0x7F
-    assert audio.u_law_encoding(0) == 0x00
-    assert audio.u_law_encoding(-1) == 0x80
-    assert audio.u_law_encoding(1000) == 0x2F
-    assert audio.u_law_encoding(-10000) == 0xE3
-    assert audio.u_law_encoding(10000) == 0x63
+    assert audio.encode_sample(-32768) == 0xFF
+    assert audio.encode_sample(32767) == 0x7F
+    assert audio.encode_sample(0) == 0x00
+    assert audio.encode_sample(-1) == 0x00
+    assert audio.encode_sample(1000) == 0x2F
+    assert audio.encode_sample(-10000) == 0xE3
+    assert audio.encode_sample(10000) == 0x63
 
 
 def test_animation_controller_keeps_a_lead_on_the_robot():
