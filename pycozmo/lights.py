@@ -152,6 +152,7 @@ class Color:
 
     @property
     def int_color(self) -> int:
+        """ The color as a 32-bit RGBA integer. """
         return self._int_color
 
     def to_int16(self, balance: bool = False) -> int:
@@ -161,6 +162,7 @@ class Color:
 
     @classmethod
     def from_int16(cls, value: int) -> "Color":
+        """ Create from a 16-bit robot color, with 5 bits per channel. """
         r = (value & LED_ENC_RED) >> LED_ENC_RED_SHIFT
         g = (value & LED_ENC_GREEN) >> LED_ENC_GREEN_SHIFT
         b = (value & LED_ENC_BLUE) >> LED_ENC_BLUE_SHIFT
@@ -172,7 +174,7 @@ class Color:
         obj = cls(rgb=rgb)
         return obj
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return "Color(name={}, int_color=0x{:08x})".format(self.name, self._int_color)
 
 

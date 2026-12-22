@@ -9,14 +9,25 @@ pycozmo package
     pycozmo.audiokinetic.exception
     pycozmo.audiokinetic.soundbank
     pycozmo.audiokinetic.soundbanksinfo
+    pycozmo.audiokinetic.vorbis
     pycozmo.audiokinetic.wem
+    pycozmo.behavior.base
+    pycozmo.behavior.config
+    pycozmo.behavior.drive_off_charger
+    pycozmo.behavior.loader
+    pycozmo.behavior.play_anim
+    pycozmo.behavior.play_arbitrary_anim
+    pycozmo.behavior.pounce_on_motion
+    pycozmo.behavior.react_to_cliff
+    pycozmo.behavior.react_to_on_charger
+    pycozmo.behavior.react_to_pickup
+    pycozmo.behavior.reaction_trigger
     pycozmo.expressions.expressions
     pycozmo.activity
     pycozmo.anim
     pycozmo.anim_controller
     pycozmo.anim_encoder
     pycozmo.audio
-    pycozmo.behavior
     pycozmo.brain
     pycozmo.camera
     pycozmo.client
@@ -27,11 +38,14 @@ pycozmo package
     pycozmo.exception
     pycozmo.filter
     pycozmo.face_registry
+    pycozmo.face_vision
     pycozmo.frame
     pycozmo.image_encoder
+    pycozmo.json_loader
     pycozmo.lights
     pycozmo.logger
-    pycozmo.object
+    pycozmo.motion_detector
+    pycozmo.objects
     pycozmo.procedural_face
     pycozmo.protocol_ast
     pycozmo.protocol_base

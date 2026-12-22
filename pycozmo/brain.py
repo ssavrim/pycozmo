@@ -7,6 +7,8 @@ Brain class - high level behavior and emotion engine.
 import dataclasses
 from threading import RLock, Thread
 from queue import Queue, Empty
+from typing import Any
+import os
 import time
 
 from PIL import Image
@@ -15,7 +17,10 @@ from .logger import logger, logger_reaction, logger_behavior
 from . import client
 from . import event
 from . import emotions
+from . import json_loader
+from . import motion_detector
 from . import needs
+from . import vision
 from . import behavior
 from . import activity
 from . import cube_lights
@@ -34,8 +39,14 @@ __all__ = [
 OBJECT_SEEN_TIMEOUT = 5.0
 #: Seconds between two CubeMoved reactions: a cube that moves sends many packets.
 CUBE_MOVED_INTERVAL = 2.0
-#: Maximum runtime of a behavior, including a reaction that never reports completion.
-BEHAVIOR_TIMEOUT = 20.0
+#: Behavior that pounces on motion.
+POUNCE_BEHAVIOR_ID = "PounceOnMotion_Socialize"
+#: Seconds after a behavior ends before pouncing on motion again.
+POUNCE_COOLDOWN = 30.0
+#: Smallest fraction of the image that has to move to pounce on it.
+POUNCE_MIN_AREA = 0.01
+#: Seconds between turns toward motion at the edges of the camera image.
+TURN_INTERVAL = 3.0
 #: A safety reaction can interrupt ordinary reactions; falling and pickup supersede a cliff.
 SAFETY_PRIORITY = {"CliffDetected": 1, "RobotPickedUp": 2, "RobotFalling": 3}
 
@@ -43,7 +54,8 @@ SAFETY_PRIORITY = {"CliffDetected": 1, "RobotPickedUp": 2, "RobotFalling": 3}
 class Brain:
     """ Cozmo robot brain class. """
 
-    def __init__(self, cli: client.Client, freeplay: bool = False, markers: bool = False):
+    def __init__(self, cli: client.Client, freeplay: bool = False, markers: bool = False,
+                 motion: bool = False) -> None:
         """
         ``freeplay`` lets the brain choose and run behaviors by itself, from the freeplay activities, when no reaction
         is running. It is off by default: the brain then only reacts.
@@ -52,6 +64,10 @@ class Brain:
         turns the camera on and costs a thread of its own. It needs the marker library of the prepared resources
         (docs/specs/markers.md); without it, a warning is logged and the markers are not used. It is off by default.
 
+        ``motion`` lets the brain drive: off the charger at start, toward motion that the camera sees and to pounce on
+        it, which turns the camera on. It is off by default: the brain then never moves the wheels. The behaviors that
+        drive use the motion limits of Client and stop on cliffs, known table edges and pickup.
+
         The cubes that connect play the light animation of the trigger ``Connected`` and can play the others with
         ``play_cube_animation``.
         """
@@ -59,6 +75,7 @@ class Brain:
 
         self.cli = cli
         self.freeplay = freeplay
+        self.motion = motion
         self._lock = RLock()
         self.stop_flag = False
         self.reaction_queue: Queue[str] = Queue()
@@ -66,6 +83,8 @@ class Brain:
         self.running_reaction: str | None = None
         self.behavior_chooser: activity.BehaviorChooser | None = None
         self._behavior_started_at: float | None = None
+        self.behavior_end_time = 0.0
+        self.last_turn_time = 0.0
 
         # TODO: Load configuration. See cozmo_resources/config/features.json
 
@@ -97,6 +116,8 @@ class Brain:
         self._cube_moved_time: float | None = None
         if markers:
             self._init_markers(resource_dir)
+        self.vision_config: dict[str, Any] = json_loader.load_json_file(
+            os.path.join(resource_dir, "cozmo_resources", "config", "engine", "vision_config.json")) if motion else {}
         logger.info("Loaded resources in {:.02f} s.".format(time.perf_counter() - start_time))
 
         self.cli.add_handler(event.EvtBehaviorDone, self.on_behavior_done)
@@ -106,6 +127,9 @@ class Brain:
         self.cli.add_handler(event.EvtRobotFallingChange, self.on_robot_falling_change)
         self.cli.add_handler(event.EvtRobotOnChargerChange, self.on_robot_on_charger_change)
         self.cli.add_handler(protocol_encoder.ObjectMoved, self.on_object_moved)
+        if motion:
+            self.cli.add_handler(event.EvtMotionDetected, self.on_motion_detected)
+            self.cli.add_handler(event.EvtPeripheralMotion, self.on_peripheral_motion)
         # TODO: ...
 
         self.reaction_thread = Thread(daemon=True, name="ReactionThread", target=self.reaction_thread_run)
@@ -117,21 +141,30 @@ class Brain:
         self.freeplay_activity = self.activities.get("StrictPriorityFreeplay")
 
     def start(self) -> None:
+        """ Start the brain threads. """
         # Request firmware cliff protection before any background behavior starts.
-        self.cli.conn.send(protocol_encoder.EnableStopOnCliff(enable=True))
+        self.cli.enable_stop_on_cliff(True)
         # Connect to robot
         self.reaction_thread.start()
         self.heartbeat_thread.start()
         if self.marker_watcher is not None:
             self.cli.enable_camera(True)
             self.marker_watcher.start()
-
-        # TODO: Drive off if on charger.
+        if self.motion:
+            if self.cli.robot_on_charger:
+                self.activate_behavior("DriveOffCharger")
+            if self.vision_config.get("InitialVisionModes", {}).get("DetectingMotion"):
+                detector = motion_detector.MotionDetector.from_config(self.vision_config.get("MotionDetector", {}))
+                self.cli.vision.enable_motion_detection(detector=detector)
+                self.cli.enable_camera(True)
 
     def stop(self) -> None:
+        """ Stop the brain, its behavior and the motors. """
         # Disconnect from robot
         self.stop_flag = True
         self._halt_behavior()
+        if self.motion:
+            self.cli.vision.stop()
         if self.heartbeat_thread.is_alive():
             self.heartbeat_thread.join()
         if self.reaction_thread.is_alive():
@@ -141,16 +174,19 @@ class Brain:
         self.cube_lights.stop()
 
     def on_behavior_done(self, cli: client.Client) -> None:
+        """ Deactivate the behavior that has completed. """
         if self.behavior:
             logger_reaction.info("Done.")
             self.deactivate_behavior()
 
     def on_cliff_detected(self, cli: client.Client, state: bool) -> None:
+        """ React to a cliff. """
         if state and not self.stop_flag:
             self._halt_behavior()
             self.post_reaction("CliffDetected")
 
     def on_robot_orientation_change(self, cli: client.Client, orientation: robot.RobotOrientation) -> None:
+        """ React to an orientation change. Disabled for now. """
         # FIXME: These are not working well at present.
         # if orientation == robot.RobotOrientation.ON_THREADS:
         #     self.post_reaction("ReturnedToTreads")
@@ -164,11 +200,13 @@ class Brain:
         pass
 
     def on_robot_picked_up_change(self, cli: client.Client, state: bool) -> None:
+        """ React to being picked up. """
         if state and not self.stop_flag:
             self._halt_behavior()
             self.post_reaction("RobotPickedUp")
 
     def on_robot_falling_change(self, cli: client.Client, state: bool) -> None:
+        """ React to falling. """
         if state and not self.stop_flag:
             self._halt_behavior()
             self.post_reaction("RobotFalling")
@@ -200,16 +238,40 @@ class Brain:
         return None
 
     def on_robot_on_charger_change(self, cli: client.Client, state: bool) -> None:
+        """ React to being placed on the charger. """
         if state:
             self.post_reaction("PlacedOnCharger")
+
+    def can_move(self) -> bool:
+        """ Whether the brain may drive now: motion is enabled, and the robot is idle, not held, not at a cliff. """
+        return (self.motion and not self.stop_flag and self.behavior is None and not self.cli.robot_on_charger
+                and self._current_safety_reaction() is None)
+
+    def on_motion_detected(self, cli: client.Client, motion: motion_detector.Motion) -> None:
+        """ Pounce on motion when idle. """
+        with self._lock:
+            if (motion.area >= POUNCE_MIN_AREA and self.can_move()
+                    and time.monotonic() - self.behavior_end_time > POUNCE_COOLDOWN):
+                self.activate_behavior(POUNCE_BEHAVIOR_ID)
+
+    def on_peripheral_motion(self, cli: client.Client, motion: motion_detector.PeripheralMotion) -> None:
+        """ Turn toward motion at the edges of the camera image when idle. """
+        with self._lock:
+            now = time.monotonic()
+            if (not self.can_move() or now - self.last_turn_time < TURN_INTERVAL
+                    or cli._wheel_motion_error() is not None):
+                return
+            self.last_turn_time = now
+            turn_angle, head_angle = vision.get_image_point_angles(cli, *motion.centroid)
+            logger_reaction.info("Turning toward motion at the {} edge.".format(motion.region))
+            cli.turn_in_place(turn_angle)
+            cli.set_head_angle(cli.head_angle.radians + head_angle)
 
     def on_camera_image(self, cli: client.Client, new_im: Image.Image) -> None:
         """ Process images, coming from the robot camera. """
         if self.marker_watcher is not None:
             self.marker_watcher.submit(new_im)
         # TODO: See cozmo_resources/config/engine/vision_config.json
-        # TODO: motion detection
-        # self.process_reaction_trigger("UnexpectedMovement")
         # TODO: face detection
         # self.process_reaction_trigger("FacePositionUpdate")?
         # TODO: pet detection
@@ -317,6 +379,9 @@ class Brain:
                 return None
             fired = self.reaction_manager.check(self.context)
             current_safety = self._current_safety_reaction()
+            disabled = self.behavior.disabled_reaction_triggers if self.behavior is not None else frozenset()
+            # A running behavior never disables a safety reaction.
+            fired = [entry for entry in fired if entry.name in SAFETY_PRIORITY or entry.name not in disabled]
             fired = [entry for entry in fired
                      if (entry.name not in SAFETY_PRIORITY and current_safety is None)
                      or entry.name == current_safety]
@@ -333,7 +398,8 @@ class Brain:
 
     def is_behavior_runnable(self, behavior_id: str) -> bool:
         """ Whether a behavior can run: it exists and, to drive off the charger, the robot is on it. """
-        if behavior_id not in self.behaviors:
+        candidate = self.behaviors.get(behavior_id)
+        if candidate is None or (candidate.drives and not self.motion):
             return False
         if behavior_id == "DriveOffCharger":
             return bool(self.cli.robot_status & robot.RobotStatusFlag.IS_ON_CHARGER)
@@ -372,7 +438,9 @@ class Brain:
                     or (reaction_trigger in SAFETY_PRIORITY and reaction_trigger != current_safety)):
                 return
             new_behavior = self.behaviors.get(behavior_id)
-            if new_behavior:
+            if new_behavior and new_behavior.drives and not self.motion:
+                logger_behavior.info("{} is not activated: the motion of the brain is off.".format(behavior_id))
+            elif new_behavior:
                 self.deactivate_behavior()
                 logger_behavior.info("Activating {}".format(behavior_id))
                 self.behavior = new_behavior
@@ -400,6 +468,7 @@ class Brain:
                 self.running_reaction = None
                 self.behavior_chooser = None
                 self._behavior_started_at = None
+                self.behavior_end_time = time.monotonic()
                 try:
                     self.cli.deactivate_behavior(old_behavior)
                 finally:
@@ -409,8 +478,9 @@ class Brain:
     def check_behavior_timeout(self) -> None:
         """ Stop a behavior that has not completed within the runtime limit. """
         with self._lock:
-            if (self._behavior_started_at is not None
-                    and self.context.clock() - self._behavior_started_at >= BEHAVIOR_TIMEOUT):
+            max_runtime = self.behavior.max_runtime if self.behavior is not None else None
+            if (self._behavior_started_at is not None and max_runtime is not None
+                    and self.context.clock() - self._behavior_started_at >= max_runtime):
                 logger_behavior.warning("Behavior timed out.")
                 self._halt_behavior()
 
@@ -426,7 +496,6 @@ class Brain:
         while not self.stop_flag:
 
             self.check_behavior_timeout()
-            self.update_emotion_types()
             self.cube_lights.update()
             # TODO: Timers
 
@@ -442,6 +511,7 @@ class Brain:
     def tick(self) -> None:
         """ Once per second: update the needs, check the reactions that depend on the state, and choose a behavior. """
         try:
+            self.update_emotion_types()
             self.needs.update()
             self.check_reactions()
             if self.freeplay:

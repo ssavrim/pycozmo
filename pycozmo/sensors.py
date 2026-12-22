@@ -87,12 +87,13 @@ class TapDetector:
     REFRACTORY_S = 1.0        # one tap reported per jolt
     SETTLE_S = 0.6            # stillness required after the robot moved itself
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.baseline: float | None = None
         self.still_since: float | None = None
         self.last_tap = -1e9
 
-    def update(self, now: float, accel: Tuple[float, float, float], gyro: Tuple[float, float, float],
+    def update(self, now: float, accel: Tuple[float, float, float] | None,
+               gyro: Tuple[float, float, float] | None,
                still: bool) -> bool:
         """ Feed one robot state sample; True when a tap is detected. """
         if accel is None or gyro is None:
@@ -131,7 +132,7 @@ def estimate_battery_percent(voltage: float) -> Optional[int]:
 
     On the charger the reading follows the charging circuit, not the charge level.
     """
-    if not isinstance(voltage, (int, float)) or not 0 < voltage < 10:
+    if not isinstance(voltage, (int, float)) or not 0 < voltage < 10:  # type: ignore[redundant-expr]
         return None
     points = BATTERY_CURVE
     if voltage <= points[0][0]:

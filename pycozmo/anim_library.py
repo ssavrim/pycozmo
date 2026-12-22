@@ -42,7 +42,7 @@ DEFAULT_MOOD = "Default"
 #: Head angle tolerance of the fallback selection.
 HEAD_ANGLE_TOLERANCE_RAD = 0.05
 
-PathLike = Union[str, os.PathLike]
+PathLike = Union[str, os.PathLike[str]]
 
 
 def _in_range(member: anim.AnimationGroupMember, head_angle_rad: Optional[float], tolerance: float = 0.0) -> bool:
@@ -169,12 +169,12 @@ class AnimationLibrary:
         sound = self.root / "cozmo_resources" / "sound"
         return sound / "AudioAssets" if (sound / "AudioAssets").is_dir() else sound
 
-    def enable_audio(self, **kwargs):
+    def enable_audio(self, **kwargs: Any) -> Any:
         """
         Play the sound of clips: load the sound banks and create the renderer.
 
-        Keyword arguments go to ``AnimAudioRenderer`` (e.g. ``decoder``). Decoding needs a
-        separately installed vgmstream-cli.
+        Keyword arguments go to ``AnimAudioRenderer``. WWise Vorbis media need the codebooks that
+        ``pycozmo_resources download`` fetches.
         """
         from . import anim_audio
         kwargs.setdefault("rng", self.rng)

@@ -14,7 +14,7 @@ import math
 import pathlib
 import wave
 from dataclasses import dataclass
-from typing import BinaryIO, Iterable, Iterator, Sequence
+from typing import Any, BinaryIO, Iterable, Iterator, Sequence
 
 import dpkt
 import numpy as np
@@ -110,7 +110,7 @@ def _pcap_reader(f: BinaryIO) -> Iterator[tuple[int, float, bytes]]:
             yield linktype, float(ts), bytes(buf)
 
 
-def read_pcap_payloads(path: str | pathlib.Path) -> Iterator[tuple[float, tuple, bytes]]:
+def read_pcap_payloads(path: str | pathlib.Path) -> Iterator[tuple[float, tuple[Any, ...], bytes]]:
     """ Cozmo UDP payloads of a pcap or pcapng file: (time, flow, payload).
 
     ``flow`` identifies the UDP conversation (addresses and ports, in the capture's direction).
@@ -129,13 +129,13 @@ def read_pcap_payloads(path: str | pathlib.Path) -> Iterator[tuple[float, tuple,
             yield ts, (bytes(ip.src), udp.sport, bytes(ip.dst), udp.dport), payload
 
 
-def extract_audio_frames(payloads: Iterable[tuple[float, tuple, bytes]]) -> list[AudioFrame]:
+def extract_audio_frames(payloads: Iterable[tuple[float, tuple[Any, ...], bytes]]) -> list[AudioFrame]:
     """ Audio packets sent by the app to the robot, in order, without retransmissions.
 
     Engine frames are resent until acknowledged, so every sequenced packet is kept only the first
     time its sequence number is seen, per UDP conversation. A RESET frame starts a new sequence.
     """
-    last_seq: dict[tuple, int] = {}
+    last_seq: dict[tuple[Any, ...], int] = {}
     frames: list[AudioFrame] = []
     for ts, flow, payload in payloads:
         try:

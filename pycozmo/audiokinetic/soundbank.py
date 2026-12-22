@@ -153,14 +153,10 @@ class SoundBank:
 
 
 class SoundBankReader:
+    """ WWise sound bank reader. """
 
     def __init__(self, soundbankinfo: dict[int, soundbanksinfo.Info]) -> None:
         self.soundbankinfo = soundbankinfo
-
-    @staticmethod
-    def _read_uint8(chunk: Chunk) -> int:
-        """ Read uint8 value from chunk. """
-        return int(struct.unpack('B', chunk.read(1))[0])
 
     @staticmethod
     def _read_uint32(chunk: Chunk) -> int:

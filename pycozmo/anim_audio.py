@@ -9,7 +9,7 @@ Specification: ``docs/specs/animation-audio.md``.
 2. ``EventResolver``: a Wwise event becomes voices (Play), stops (Stop) and seeks (Seek),
    through random/sequence containers (weights, shuffle, avoid-repeat, sequence),
    switch and layer containers, with volume, pitch, filters, delays and loops.
-3. ``AnimAudioRenderer``: voices are decoded (external vgmstream-cli), mixed at the
+3. ``AnimAudioRenderer``: voices are decoded (``audio.decode_wem()``), mixed at the
    robot rate (22,320 samples/s) and cut into one OutputAudio packet per animation frame.
 
 """
@@ -21,14 +21,13 @@ import typing
 import os
 import pathlib
 import random
-import subprocess
-import tempfile
-import wave
-from typing import Any, Callable, Deque, Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple, Union
+import struct
+from typing import Any, Deque, Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
 from . import anim_encoder
+from . import audio
 from . import protocol_encoder
 from .audiokinetic import hierarchy as wh
 
@@ -46,7 +45,6 @@ __all__ = [
     "ResolvedEvent",
     "EventResolver",
     "MediaStore",
-    "VgmstreamDecoder",
     "AudioTrack",
     "AnimAudioRenderer",
 ]
@@ -61,7 +59,7 @@ DEFAULT_FADE_MS = 30
 #: Maximum resolution depth of nested containers.
 MAX_DEPTH = 8
 
-PathLike = Union[str, os.PathLike]
+PathLike = Union[str, os.PathLike[str]]
 
 
 class AudioEventError(ValueError):
@@ -323,32 +321,17 @@ class MediaStore:
             return f.read(media.size)
 
 
-class VgmstreamDecoder:
-    """ Decode WEM data to mono float PCM with a separately installed vgmstream-cli. """
-
-    def __init__(self, executable: str = "vgmstream-cli", max_seconds: float = 60.0) -> None:
-        self.executable = os.environ.get("VGMSTREAM_CLI", executable)
-        self.max_seconds = max_seconds
-
-    def __call__(self, data: bytes) -> Tuple[np.ndarray, int]:
-        with tempfile.TemporaryDirectory(prefix="pycozmo-wem-") as tmp:
-            src = pathlib.Path(tmp) / "media.wem"
-            dst = pathlib.Path(tmp) / "media.wav"
-            src.write_bytes(data)
-            try:
-                subprocess.run([self.executable, "-o", str(dst), str(src)], check=True, timeout=20,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-            except FileNotFoundError as e:
-                raise ValueError("vgmstream-cli executable not found") from e
-            except (subprocess.SubprocessError, OSError) as e:
-                raise ValueError("WEM decoding failed") from e
-            with wave.open(str(dst), "rb") as w:
-                width, channels, rate, count = w.getsampwidth(), w.getnchannels(), w.getframerate(), w.getnframes()
-                if width != 2 or rate <= 0 or count > rate * self.max_seconds:
-                    raise ValueError("Unsupported decoded audio format or duration")
-                raw = w.readframes(count)
-        samples = np.frombuffer(raw, dtype="<i2").reshape(-1, channels).astype(np.float32).mean(axis=1)
-        return samples, rate
+def _wem_loop(data: bytes) -> Optional[Tuple[int, int]]:
+    """ Loop region (start, end) in samples of a WEM file, from the first loop of its smpl chunk, or None. """
+    pos = 12
+    while pos + 8 <= len(data):
+        name, size = data[pos:pos + 4], struct.unpack_from("<I", data, pos + 4)[0]
+        if name == b"smpl" and size >= 60 and pos + 68 <= len(data) and struct.unpack_from("<I", data, pos + 36)[0]:
+            start, end = struct.unpack_from("<II", data, pos + 52)
+            # The end sample is part of the loop.
+            return (start, end + 1) if start <= end else None
+        pos += 8 + size + (size & 1)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -383,32 +366,46 @@ def _filter_alpha(amount: float, highpass: bool) -> float:
     return 1.0 - math.exp(-2.0 * math.pi * cutoff / SAMPLE_RATE)
 
 
+def _passes(samples: np.ndarray, loop: Optional[Tuple[int, int]], repeats: Optional[int]) -> Iterator[np.ndarray]:
+    """
+    Successive passes of a media played ``repeats`` times (None: until stopped). With a loop region, as in WWise,
+    the first pass ends with the region, the next ones repeat it, and the last one plays on to the end.
+    """
+    done = 0
+    while repeats is None or done < repeats:
+        if loop is None:
+            yield samples
+        else:
+            start = 0 if done == 0 else loop[0]
+            end = len(samples) if repeats is not None and done == repeats - 1 else loop[1]
+            yield samples[start:end]
+        done += 1
+
+
 def _encode_frames(pcm: np.ndarray) -> np.ndarray:
-    """ Vectorized ``audio.u_law_encoding`` of int16 samples. """
+    """ Vectorized ``audio.encode_sample`` of int16 samples. """
     s = pcm.astype(np.int32)
-    sign = np.where(s < 0, 0x80, 0)
-    magnitude = np.where(s < 0, -s - 1, s)
-    high = magnitude >> 8
-    segment = np.zeros_like(high)
-    for bit in range(8):
-        segment = np.where(high >= (1 << bit), bit + 1, segment)
-    mantissa = np.where(segment == 0, magnitude >> 4, (magnitude >> (segment + 3)) & 0x0f)
-    result: np.ndarray = (sign | (segment << 4) | mantissa).astype(np.uint8)
+    magnitude = np.minimum(np.abs(s), 32767) >> 4
+    # Exponent: bit length of the magnitude minus 4, at least 0.
+    exponent = np.zeros_like(magnitude)
+    for bit in range(4, 11):
+        exponent = np.where(magnitude >= (1 << bit), bit - 3, exponent)
+    mantissa = (magnitude >> np.maximum(exponent - 1, 0)) & 0x0f
+    sign = np.where((s < 0) & (magnitude > 0), 0x80, 0)
+    result: np.ndarray = (sign | (exponent << 4) | mantissa).astype(np.uint8)
     return result
 
 
 class AnimAudioRenderer:
     """ Render the RobotAudio track of a clip to OutputAudio packets. """
 
-    def __init__(self, resolver: EventResolver, store: MediaStore,
-                 decoder: Optional[Callable[[bytes], Tuple[np.ndarray, int]]] = None,
-                 rng: Optional[random.Random] = None, max_seconds: float = 60.0, cache_size: int = 64) -> None:
+    def __init__(self, resolver: EventResolver, store: MediaStore, rng: Optional[random.Random] = None,
+                 max_seconds: float = 60.0, cache_size: int = 64) -> None:
         self.resolver = resolver
         self.store = store
-        self.decoder = decoder or VgmstreamDecoder()
         self.rng = rng or resolver.rng
         self.max_samples = int(max_seconds * SAMPLE_RATE)
-        self._cache = collections.OrderedDict()     # type: collections.OrderedDict
+        self._cache = collections.OrderedDict()     # type: collections.OrderedDict[Any, Any]
         self._cache_size = cache_size
 
     @classmethod
@@ -420,32 +417,41 @@ class AnimAudioRenderer:
         rng = kwargs.pop("rng", None) or random.Random()
         return cls(EventResolver(hierarchy, rng=rng), MediaStore(audio_dir, hierarchy), rng=rng, **kwargs)
 
-    def _source(self, source_id: int) -> np.ndarray:
-        """ Media at the robot rate, cached. """
+    def _source(self, source_id: int) -> Tuple[np.ndarray, Optional[Tuple[int, int]]]:
+        """ Media at the robot rate and its loop region, cached. """
         if source_id in self._cache:
             self._cache.move_to_end(source_id)
-            cached: np.ndarray = self._cache[source_id]
+            cached: Tuple[np.ndarray, Optional[Tuple[int, int]]] = self._cache[source_id]
             return cached
-        samples, rate = self.decoder(self.store.read(source_id))
+        data = self.store.read(source_id)
+        samples, rate = audio.decode_wem(data)
+        loop = _wem_loop(data)
         if rate != SAMPLE_RATE and len(samples):
             positions = np.arange(round(len(samples) * SAMPLE_RATE / rate)) * rate / SAMPLE_RATE
             samples = np.interp(positions, np.arange(len(samples)), samples).astype(np.float32)
-        self._cache[source_id] = samples
+        if loop is not None:
+            loop = (round(loop[0] * SAMPLE_RATE / rate), round(loop[1] * SAMPLE_RATE / rate))
+        self._cache[source_id] = (samples, loop)
         while len(self._cache) > self._cache_size:
             self._cache.popitem(last=False)
-        return samples
+        return samples, loop
 
-    def _segment_samples(self, seg: Segment) -> np.ndarray:
-        samples = self._source(seg.source_id)
+    def _segment_samples(self, seg: Segment) -> Tuple[np.ndarray, Optional[Tuple[int, int]]]:
+        samples, loop = self._source(seg.source_id)
         if seg.pitch_cents and len(samples):
             step = 2.0 ** (seg.pitch_cents / 1200.0)
             positions = np.arange(0, len(samples) - 1, step)
             samples = np.interp(positions, np.arange(len(samples)), samples).astype(np.float32)
+            if loop is not None:
+                loop = (round(loop[0] / step), round(loop[1] / step))
         if seg.lpf > 0:
             samples = _one_pole(samples, _filter_alpha(seg.lpf, False), False)
         if seg.hpf > 0:
             samples = _one_pole(samples, _filter_alpha(seg.hpf, True), True)
-        return samples * np.float32(10.0 ** (seg.volume_db / 20.0))
+        scaled: np.ndarray = samples * np.float32(10.0 ** (seg.volume_db / 20.0))
+        if loop is not None and not 0 <= loop[0] < min(loop[1], len(scaled)):
+            loop = None
+        return scaled, loop
 
     def _render_voice(self, voice: Voice, limit: int, offset: float, log: List[str]) -> np.ndarray:
         """ Samples of a voice, at most ``limit`` long; ``offset`` skips a fraction of the first segment. """
@@ -454,11 +460,11 @@ class AnimAudioRenderer:
         first = True
         empty = 0
         for seg in voice.segments:
-            samples = np.zeros(0, np.float32)
+            samples, loop = np.zeros(0, np.float32), None
             if seg.plugin_id:
                 log.append("{:.0f} ms: source plugin {:#x} not rendered".format(voice.start_ms, seg.plugin_id))
             else:
-                samples = self._segment_samples(seg)
+                samples, loop = self._segment_samples(seg)
             if not len(samples):
                 # A looping container of empty segments would never end.
                 empty += 1
@@ -466,22 +472,21 @@ class AnimAudioRenderer:
                     break
                 continue
             empty = 0
-            if first and offset:
-                start = int(len(samples) * offset)
-                parts.append(samples[start:])
-                length += len(samples) - start
-            repeats = seg.loops if seg.loops > 0 else None
-            done = 1 if first and offset else 0
+            skip = int(len(samples) * offset) if first else 0
             first = False
-            while (repeats is None or done < repeats) and length < limit:
-                parts.append(samples)
-                length += len(samples)
-                done += 1
+            for part in _passes(samples, loop, seg.loops if seg.loops > 0 else None):
+                if length >= limit:
+                    break
+                part = part[skip:]
+                skip = 0
+                parts.append(part)
+                length += len(part)
             if length >= limit:
                 break
         if not parts:
             return np.zeros(0, np.float32)
-        return np.concatenate(parts)[:limit] * np.float32(voice.gain)
+        rendered: np.ndarray = np.concatenate(parts)[:limit] * np.float32(voice.gain)
+        return rendered
 
     def render(self, clip: anim_encoder.AnimClip) -> AudioTrack:
         log = []

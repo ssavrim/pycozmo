@@ -6,7 +6,7 @@ import threading
 import pycozmo
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('text', help='Text to synthesize')
     parser.add_argument('--voice', default='en', help='eSpeak NG voice, for example fr')

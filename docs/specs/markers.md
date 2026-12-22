@@ -24,7 +24,7 @@ labels). Per label: the type, the orientation (0, 90, 180 or 270 degrees) and th
 marker. Label 149 is the invalid symbol.
 
 The library is **not** in the resource files of the application: it is compiled into its engine library
-(`lib/armeabi-v7a/libcozmoEngine.so` of the APK). `pycozmo_resources.py prepare` reads it from the APK of the user
+(`lib/armeabi-v7a/libcozmoEngine.so` of the APK). `pycozmo_resources prepare` reads it from the APK of the user
 (only the 3.4.0 library, checked by its checksum) and writes `cozmo_resources/config/engine/vision/markers.npz`
 in the resources of the user. It is not part of PyCozmo and must not be redistributed. Without the APK (an OBB alone) or
 with another version, the preparation goes on with a warning and the markers are not available.
@@ -83,7 +83,7 @@ the object from the pose of a marker (where its center is) is not modeled.
 
 ## Measure
 
-`tools/pycozmo_markers_eval.py` draws each symbol of the library with a random perspective (turn up to 35 degrees, tilt),
+`python -m pycozmo.tools.markers_eval` draws each symbol of the library with a random perspective (turn up to 35 degrees, tilt),
 size (40 to 110 pixels), blur, noise and contrast on a textured background, and counts what `MarkerDetector` finds; it also
 runs on frames that look like markers but hold a random pattern. On 114 images and 60 without marker (320 x 240):
 99 % found with the right type and orientation, no wrong type or orientation, no false detection.

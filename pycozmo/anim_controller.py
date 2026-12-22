@@ -36,18 +36,21 @@ class AnimationQueue:
         self.pkt_queue: deque[Iterable[protocol_encoder.Packet] | None] = deque(maxlen=self.MAXLEN)
 
     def is_empty(self) -> bool:
+        """ Return whether the queue is empty. """
         with self.lock:
             return not len(self.audio_queue) and \
                    not len(self.image_queue) and \
                    not len(self.pkt_queue)
 
     def put_audio(self, pkts: list[protocol_encoder.OutputAudio]) -> None:
+        """ Queue audio frames. """
         with self.lock:
             if self.pkt_queue and len(self.audio_queue) + len(pkts) > self.MAXLEN:
                 raise exception.NoSpace("Audio would displace an animation frame.")
             self.audio_queue.extend(pkts)
 
     def put_image(self, pkt: protocol_encoder.DisplayImage) -> None:
+        """ Queue an image frame. """
         with self.lock:
             if self.pkt_queue and len(self.image_queue) == self.MAXLEN:
                 raise exception.NoSpace("The animation image queue is full.")
@@ -58,6 +61,7 @@ class AnimationQueue:
             audio_pkt: protocol_encoder.OutputAudio | None,
             image_pkt: protocol_encoder.DisplayImage | None,
             pkts: Iterable[protocol_encoder.Packet] | None) -> None:
+        """ Queue an animation frame with audio, an image and other packets, any of which may be None. """
         with self.lock:
             if max(len(self.audio_queue), len(self.image_queue), len(self.pkt_queue)) == self.MAXLEN:
                 raise exception.NoSpace("The animation queue is full.")
@@ -68,6 +72,7 @@ class AnimationQueue:
     def get(self) -> tuple[protocol_encoder.OutputAudio | None,
                            protocol_encoder.DisplayImage | None,
                            Iterable[protocol_encoder.Packet] | None]:
+        """ Return the next frame's audio, image and other packets. Each is None when there is none. """
         with self.lock:
             # Audio
             try:
@@ -94,6 +99,7 @@ class AnimationQueue:
                     self.image_queue[0] if self.image_queue else None)
 
     def clear(self) -> None:
+        """ Clear the queue. """
         with self.lock:
             self.audio_queue.clear()
             self.image_queue.clear()
@@ -132,7 +138,6 @@ class AnimationController:
         self._stream_lock = RLock()
         self._animation_deadline: float | None = None
         self._wheel_animation: tuple[Thread | None, int | None] | None = None
-        self.num_frames_played = -1
         self.num_audio_frames_played: int | None = None
         self.frames_sent = 0
         self._played_base: int | None = None
@@ -162,6 +167,7 @@ class AnimationController:
         self.last_image_pkt = protocol_encoder.DisplayImage(image=b"\x3f\x3f")
 
     def start(self) -> None:
+        """ Start the animation thread. """
         self.frames_sent = 0
         self.num_audio_frames_played = None
         self._played_base = None
@@ -178,6 +184,7 @@ class AnimationController:
         self.cli.add_handler(event.EvtRobotAnimatingIdleChange, self._on_amimating_idle_change)
 
     def stop(self) -> None:
+        """ Stop the animation thread. """
         self.stop_flag = True
         if self.thread:
             self.thread.join()
@@ -313,8 +320,8 @@ class AnimationController:
     def _run(self) -> None:
         logger.debug("Animation controller started...")
 
-        # Enable animation playback and AnimationState events. Requires Enable (0x25).
-        pkt: protocol_encoder.Packet = protocol_encoder.EnableAnimationState()
+        # Initialize animation playback, which also enables AnimationState events. Requires Enable (0x25).
+        pkt: protocol_encoder.Packet = protocol_encoder.InitAnimController()
         self.cli.conn.send(pkt)
 
         timer = util.FPSTimer(robot.FRAME_RATE)
@@ -345,13 +352,13 @@ class AnimationController:
             return self._send_next_frame()
 
     def _send_next_frame(self) -> bool:
-        if self.animations_enabled and not self._has_room_for_next_frame():
+        if not self.animations_enabled:
+            # Keep queued frames until animations are enabled.
+            return False
+        if not self._has_room_for_next_frame():
             return False
 
         audio_pkt, image_pkt, pkts = self.queue.get()
-
-        if not self.animations_enabled:
-            return False
 
         audio_out: protocol_encoder.Packet
         if audio_pkt:
@@ -391,6 +398,7 @@ class AnimationController:
         return True
 
     def play_audio(self, pkts: list[protocol_encoder.OutputAudio]) -> None:
+        """ Queue audio frames for playing. """
         with self._stream_lock:
             self.queue.put_audio(pkts)
 
@@ -411,6 +419,7 @@ class AnimationController:
             audio_pkt: protocol_encoder.OutputAudio | None,
             image_pkt: protocol_encoder.DisplayImage | None,
             pkts: Iterable[protocol_encoder.Packet] | None) -> None:
+        """ Queue an animation frame with audio, an image and other packets, any of which may be None. """
         with self._stream_lock:
             self.queue.put_anim_frame(audio_pkt, image_pkt, pkts)
 
@@ -456,6 +465,7 @@ class AnimationController:
                 self.cancel_anim()
 
     def cancel_anim(self) -> None:
+        """ Clear the queue and end the animation that is playing. """
         with self._stream_lock:
             self._cancel_anim(notify_completion=False)
 
@@ -472,10 +482,12 @@ class AnimationController:
                 self._finish_motion(cancelled=True)
 
     def enable_animations(self, enabled: bool = True) -> None:
+        """ Enable or disable sending animation frames to the robot. """
         with self._stream_lock:
             self.animations_enabled = bool(enabled)
             if not enabled:
                 self.cancel_wheel_animation()
 
     def enable_procedural_face(self, enabled: bool = True) -> None:
+        """ Enable or disable the procedural face, shown when no animation is playing. """
         self.procedural_face_enabled = bool(enabled)

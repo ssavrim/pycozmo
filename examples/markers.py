@@ -3,6 +3,7 @@
 import time
 
 import numpy as np
+from PIL import Image
 
 import pycozmo
 from pycozmo import markers
@@ -13,7 +14,7 @@ detector = markers.MarkerDetector(library)
 last = [0.0]
 
 
-def on_image(cli, image):
+def on_image(cli: pycozmo.Client, image: Image.Image) -> None:
     if time.monotonic() - last[0] < 0.5:
         return
     last[0] = time.monotonic()

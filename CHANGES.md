@@ -3,6 +3,42 @@ Revision History
 
 Unreleased
 ----------
+- Merged upstream PyCozmo up to da6d40a (0.10.0 and #116 to #143), listed below. What upstream now covers is
+    removed from the fork, or follows upstream's names. Breaking changes:
+    - `pycozmo.vision` is upstream's motion detection (`Client.vision`). The fork's `FaceVision` moved to
+      `pycozmo.face_vision`.
+    - `RobotState.lift_height_rad` is now `lift_angle_rad`, and `EnableAnimationState` is `InitAnimController`.
+    - `pycozmo.behavior` is upstream's package. The fork's behavior configurations and reaction trigger manager are
+      its modules `config` and `reaction_trigger`; `pycozmo.behavior` still exports the same names.
+    - `Client.drive_wheels()` accelerations no longer accept None.
+    - `pycozmo.brain.BEHAVIOR_TIMEOUT` is replaced by `Behavior.max_runtime`.
+- Fixed pings being held back while the send window is full, in the fork's transport, which could make the robot
+    drop the connection. As in upstream, they are sent right away.
+- `Brain(motion=True)` lets the brain drive: off the charger, toward motion and to pounce on it. It is off by default,
+    unlike in upstream. The behaviors that drive use leases, check the robot state and the known table edges first, and
+    stop when they are interrupted; no behavior plays wheel keyframes. A reaction to a cliff, a pickup or a fall is
+    never disabled by a running behavior.
+- WEM audio is decoded by the built-in decoder of `pycozmo.audiokinetic` instead of an external vgmstream-cli:
+    `audio.load_wem()`, `Client.play_wem()`, the animation sound renderer and the validation tool's sound test.
+    `VgmstreamDecoder`, the `decoder` arguments of `AnimAudioRenderer`, `audio.load_wem()` and `Client.play_wem()`
+    and the validation tool's `--vgmstream` option are removed; add `audio.decode_wem()`. WWise Vorbis needs the
+    codebooks of `pycozmo_resources download`, and the error names that command when they are missing.
+    `audio.load_wem()` now resamples to 22,320 Hz like `load_wav()`, instead of 22,050 Hz. Looped media that have a
+    loop region (`smpl` chunk), such as the singing notes and the dizzy loops, repeat that region as in WWise instead
+    of the whole file.
+- Merged upstream PyCozmo up to 56e8aa7 (#109 to #112). The fork's tools moved into `pycozmo.tools` too:
+    `pycozmo_mcp` and `pycozmo_tts_dataset` are installed as commands, and the robot validation and marker evaluation
+    tools are run with `python -m pycozmo.tools.validate` and `python -m pycozmo.tools.markers_eval`.
+    `Client.set_object_connection(factory_id, slot=1)` takes the object slot 0-3 instead of the `connect` flag (the
+    default sends the same byte as `connect=True`; factory ID 0 frees the slot). `MotorAutoEnabled` was already
+    declared by the fork; upstream's head and lift motor enabled state and events only report it and drive nothing.
+- Rebased on upstream PyCozmo of 2026-12-21. The fork follows upstream's names: `pycozmo.objects`, `DriveArc`
+    (0x33, formerly `TurnInPlaceAtSpeed`) and `AnimBody.radius_mm` (formerly `curvature_radius_mm`, still 0x7fff,
+    straight, by default). Audio uses upstream's `audio.encode_sample()` (the animation sounds too) and `load_wav()`
+    resampling to 22,320 Hz. Our continuous angular turn is now `Client.turn_in_place_at_angular_speed()`, since
+    upstream's `Client.turn_in_place()` turns by an angle. Upstream's new motion methods go through the motion
+    safety of the fork. Host-side head and lift variability is kept. The WWise Vorbis codebooks are kept in
+    `$PYCOZMO_DIR/wwise`, out of the prepared resources, and `pycozmo_resources.py download` only fetches them.
 - Transport (#33) retries the outstanding window oldest first after 100 ms and every 33.3 ms thereafter.
     Partial acknowledgments preserve packet age, missed retries are skipped and stops retain priority.
     Clarify the outbound frame limit and the larger receive buffer. Verified offline only.
@@ -19,10 +55,11 @@ Unreleased
     and acknowledgements of packets never sent; packets of a closed session are not dispatched. A packet cannot be read
     past its declared length, malformed frames raise `ValueError` instead of failing an assertion, and a packet that
     cannot be decoded is not acknowledged, so that it is sent again. The protocol still has no authentication.
-- `Client` motion (audit #28): values that are not finite raise `ValueError`, and speeds, accelerations, head angle,
+- `Client` motion (audit #28), including upstream's `drive_straight`, `drive_arc`, `turn_in_place` and
+    `turn_in_place_at_speed`: values that are not finite raise `ValueError`, and speeds, accelerations, head angle,
     lift height and durations are limited (a `drive_wheels` duration to 10 s; the motors are also stopped when the wait
-    is interrupted). `drive_wheels` and `turn_in_place` take an optional `lease`, after which the motors stop unless
-    another wheel command came; without it or a duration, the wheels still run until stopped. `disconnect` and `stop`
+    is interrupted). `drive_wheels` and `turn_in_place_at_angular_speed` take an optional `lease`, after which the
+    motors stop unless another wheel command came; without it or a duration, the wheels still run until stopped. `disconnect` and `stop`
     stop the wheels and paths started by the client. Add `Client.state_age`.
 - `Client.go_to_pose` (audit #28) goes at most 300 mm and 20 s (new `timeout`), needs a fresh robot state without a
     cliff, pick up or known edge in the way, and raises `InvalidOperation` or `Timeout` instead of waiting forever.
@@ -58,9 +95,9 @@ Unreleased
     as its buffer discards what does not fit.
 - Sound: `AnimationController` keeps a lead of 7 frames instead of 14. A robot discarded most of a spoken sentence when
     more frames of sound were queued.
-- MCP server: `turn` uses the angular speed command of the robot (`Client.turn_in_place`) and stops at the heading
-    asked, with `turned_deg` in the answer. Wheel speeds computed from the width of the robot turned it by 38 of 90
-    degrees. `camera_image` and `find_markers` wait 2 s after the camera starts, whose first images are distorted
+- MCP server: `turn` uses the angular speed command of the robot (`Client.turn_in_place_at_angular_speed`) and stops
+    at the heading asked, with `turned_deg` in the answer. Wheel speeds computed from the width of the robot turned it
+    by 38 of 90 degrees. `camera_image` and `find_markers` wait 2 s after the camera starts, whose first images are distorted
     (`Client.camera_settle_remaining`).
 - The backpack lights of the animation clips are lit: their components are fractions of the full intensity, which were
     truncated to integers (`anim_encoder.AnimLight` now holds floats).
@@ -153,7 +190,7 @@ Unreleased
     provide the cv2 module.
 - Fix Client.lift_position: the lift_height_mm field of RobotState is the angle of the lift arm in
     radians, not a height; the position was read as a few millimeters. Breaking: the field is renamed
-    to lift_height_rad (the encoded bytes are unchanged).
+    to lift_angle_rad (the encoded bytes are unchanged).
 - Report the end of an animation from the frame count: the robot does not send AnimationEnded
     for animations with sound, so EvtAnimationCompleted was never dispatched. The AnimationEnded
     that answers the cancel of the previous animation no longer ends the next one.
@@ -166,7 +203,7 @@ Unreleased
     drawn on the host. AnimBody's second field is the curvature radius: body motions are
     sent as-is (straight, in place, or arc) and stopped at the end, instead of host-computed
     wheel speeds with a wrong arc formula. Breaking: AnimHead/AnimLift lose the
-    variability argument and AnimBody.unknown becomes curvature_radius_mm.
+    variability argument and AnimBody.unknown becomes radius_mm.
 - Add AnimEvent (0x95) and AnimationEvent (0xd5); stream event keyframes and dispatch
     EvtAnimationEvent when the robot plays them.
 - Add pycozmo.anim_library.AnimationLibrary: clips, animation groups and triggers of the
@@ -188,16 +225,15 @@ Unreleased
     atomic replacement, and a manifest with checksums checked by 'verify'. Sound banks go
     to cozmo_resources/sound/AudioAssets. The automatic download from a third-party mirror,
     which disabled TLS certificate verification, is removed. See docs/specs/resources.md.
-- Correct procedural face rendering for inverted shapes in original animations.
 - Clamp u-law output to valid bytes and decode PCM as little-endian.
 - Wait reliably for robot initialization and handle reused cube object slots.
 - Load animations from a custom directory and optionally filter keyframe types.
-- Add optional WEM decoding through an externally installed vgmstream-cli.
 - Add a deterministic companion decision policy independent of robot I/O.
 - Add optional local face recognition and motion detection via OpenCV.
 - Add optional eSpeak NG text-to-speech and cube light/accelerometer helpers.
 - Encode audio in the robot's 8-bit format without mu-law bias or +1 offset: silence
-    no longer becomes a +/-132 square wave and loud positive samples no longer flip sign.
+    no longer becomes a +/-132 square wave and loud positive samples no longer flip sign
+    (now upstream's audio.encode_sample()).
 - Keep a 14-frame lead of animation frames on the robot, regulated with
     AnimationState, so Wi-Fi jitter no longer interrupts audio playback.
 - Fix play_anim_ppclip padding: it inserted an empty frame after every keyframe,
@@ -207,22 +243,120 @@ Unreleased
     Add RobotOrientation.UPSIDE_DOWN.
 - Add EvtRobotTapped, detected from IMU readings while the robot is still, and
     Client.battery_percent, an indicative charge estimate (pycozmo.sensors).
-- Fixed all mypy findings and made mypy checks required in CI. Modernized type hints for Python 3.11+.
-- Fixed animation controller status change handlers failing on every animation status change, which aborted
-    processing of the rest of the robot state update.
-- Fixed AnimLiftHeight.from_dict() failing when the height variability is not specified.
-- Fixed the default name of unnamed lights.Color objects.
-- Fixed the maximum number of random completions of activity objectives and StrictPriority behavior choosers failing
-    before a reset.
-- Animation group members with null head angle limits no longer fail to load.
-- Malformed SoundbanksInfo.xml files now raise AudioKineticFormatError.
-- pycozmo_resources.py no longer disables TLS certificate verification for downloads.
-- Pillow 9.1 or newer is now required.
-- Fixed event handlers not being removed when Dispatcher.del_handler() is given the handler function.
-- Fixed event handlers being skipped when they follow a one-shot handler, e.g. one registered by wait_for().
+
+### From upstream
+
+- Replaced flake8 with ruff for linting.
+- Enabled stricter mypy checks, e.g. for missing generic type arguments, implicit re-exports and unreachable
+    code, and fixed their findings.
+- Added type hints to all code, including the generated protocol encoder, and enabled mypy strict mode.
+- The Client.drive_wheels() acceleration arguments no longer accept None, which failed with a TypeError.
+- BinaryReader.seek_set() and seek_cur() now raise ValueError for invalid offsets, instead of moving past the end
+    of the buffer. Frames with a packet length past the end of the frame are rejected.
+- Added descriptions to the protocol declaration. They appear as docstrings and comments in the protocol encoder.
+- Fixed changes of the IS_ANIMATING_IDLE status flag triggering EvtRobotAnimatingChange instead of
+    EvtRobotAnimatingIdleChange.
+- Fixed Client.lift_position. RobotState reports the lift arm angle in radians, not the lift height, so its
+    lift_height_mm field is renamed to lift_angle_rad (thanks to Sebastien Savrimoutou / ssavrim).
+- Fixed animations failing with a ValueError after 255 animations, because the animation ID was not wrapped to one
+    byte (thanks to Sebastien Savrimoutou / ssavrim and Gaétan / gaetsiffert).
+- Errors in the connection send thread are now logged instead of ignored (thanks to Arthur / RetroAndDev).
+- Fixed animations playing slower than intended. An empty frame was added after every keyframe. Keyframes are now
+    sent in the frame that contains their trigger time (thanks to MarkDrei and Gaétan / gaetsiffert).
+- Renamed the EnableAnimationState command to InitAnimController, after its name in the Cozmo app.
+- Added docstrings to all public classes, methods and functions, and the vorbis and json_loader modules to the API
+    documentation.
+- Client.camera_config now includes the camera skew and the image size from the robot's camera calibration. Added
+    CameraConfig.from_calibration().
+- Added camera motion detection: Client.vision.enable_motion_detection() reports EvtMotionDetected and
+    EvtPeripheralMotion events. The brain enables it as configured in the Cozmo app's vision_config.json. See
+    examples/motion.py .
+- The brain turns toward motion at the edges of the camera image and pounces on motion with the new
+    PounceOnMotion behavior.
+- The brain enables stopping at cliffs and drives off the charger at start, with the DriveOffCharger behavior. Added
+    Client.enable_stop_on_cliff().
+- Moved behaviors to the pycozmo.behavior package, with a module for each behavior class.
+- Converted the tests from unittest to pytest style and moved them to a top-level tests directory, so that they
+    are no longer installed with the package.
+- Added the ReactToPickup and ReactToOnCharger behaviors. The robot reacts while it is held, less and less often,
+    and goes to sleep on the charger. Behaviors can disable reaction triggers while they run, with
+    Behavior.disabled_reaction_triggers.
+- The brain uses one thread instead of two. Emotions are updated once per second instead of 30 times.
+- Added Client.cliff_data_raw and Client.calibrate_motors().
+- Fixed the connection send thread using a whole CPU core while the send window is full, e.g. when Wi-Fi stalls, and
+    after disconnecting. The connection thread wakes up less often when idle.
+- Loading animation groups, and so starting the brain, is about 1 s faster. Resource files are indexed once instead of
+    being searched for each group.
+- Made the conversion of camera images to JPEG about 60 times faster.
+
+v0.10.0 (Dec 21, 2026)
+----------------------
+
+### Connection and protocol
+
+- Fixed the robot dropping the connection, e.g. while playing animations. Lost packets were not resent while the robot
+    kept sending frames, and pings were held back while the send window was full.
+- Fixed the sequence number in the header of frames when a batch of packets is split across frames.
+- Added the MotorAutoEnabled message, sent when the robot disables or re-enables the head or lift motor, and the
+    EvtHeadMotorEnabledChange and EvtLiftMotorEnabledChange events (thanks to kellentow).
+- The last ObjectConnect argument is now object_id, the connection slot 0-3. It was a connect flag before.
+- Renamed TurnInPlaceAtSpeed to DriveArc with speed, accel and radius_mm fields, and AnimBody.unknown to radius_mm.
+- Robot debug messages with arguments that don't match their format are now logged instead of raising an
+    exception.
+
+### Client API and events
+
+- Added Client.drive_straight(), drive_arc(), turn_in_place(), turn_in_place_at_speed() and Client.robot_on_charger
+    and robot_charging (thanks to Reakain / reakain)
 - Fixed images displayed with Client.display_image() being replaced by procedural face on the next frame, which
     made the duration parameter ineffective (thanks to Aitor Miguel Blanco / gimait)
+- Fixed Client.last_image_timestamp always being 0 (thanks to Antoine Debor / ADebor)
+- Fixed event handlers not being removed when Dispatcher.del_handler() is given the handler function.
+- Fixed event handlers being skipped when they follow a one-shot handler, e.g. one registered by wait_for().
 - Renamed BodyColor.DEV to BodyColor.WHITE_v17. Body color 5 is used by Cozmo HW v1.7.
+- Fixed the default name of unnamed lights.Color objects.
+
+### Animations and faces
+
+- Fixed animation body motion turning in place and along arcs.
+- Fixed animation head and lift moves longer than 255 ms. AnimHead and AnimLift have a 16-bit duration and no
+    variability field.
+- Fixed animation TurnToRecordedHeading keyframes being sent without their offset and motion parameters.
+- Fixed the end of animations cutting short motions that start at the last keyframe.
+- Queued animation frames and audio are now kept while animations are disabled, instead of being dropped.
+- Fixed animation controller status change handlers failing on every animation status change, which aborted
+    processing of the rest of the robot state update.
+- Fixed procedural face rendering failing for lids with negative bend and for eyes with large corner radii, e.g. in
+    the stock animations anim_bored_01 and anim_bored_02.
+- Fixed gap in procedural face eyes with large inner corner radii.
+- Fixed AnimLiftHeight.from_dict() failing when the height variability is not specified.
+- Animation group members with null head angle limits no longer fail to load.
+- Fixed the maximum number of random completions of activity objectives and StrictPriority behavior choosers failing
+    before a reset.
+
+### Audio
+
+- Fixed audio encoding, which is not u-law, and playback speed. WAVE files are resampled to the 22320 Hz audio rate
+    and stereo channels are mixed. audio.u_law_encoding() is replaced by audio.encode_sample().
+- Added WWise IMA ADPCM decoding of WEM files, a first step towards animation sounds.
+- Added WWise Vorbis decoding of WEM files. soundfile is a new dependency.
+- Malformed SoundbanksInfo.xml files now raise AudioKineticFormatError.
+
+### Tools
+
+- The tools are now in the pycozmo.tools package and are installed as commands without the .py extension, e.g.
+    "pycozmo_resources download" instead of "pycozmo_resources.py download". pycozmo_anim is now installed too.
+- pycozmo_dump and pycozmo_replay now support --help instead of treating it as a file or interface name.
+- The protocol generator is now run with "python -m pycozmo.tools.protocol_generator" from any directory.
+- pycozmo_resources.py no longer disables TLS certificate verification for downloads.
+
+### Other
+
+- Renamed the pycozmo.object module to pycozmo.objects, so that it doesn't shadow the built-in object.
+- Removed unused code: Client._latest_image, Connection.send_last, AnimationController.num_frames_played,
+    SoundBankReader._read_uint8(), Pose._create_from_clad() and Pose._create_default().
+- Pillow 9.1 or newer is now required.
+- Fixed all mypy findings and made mypy checks required in CI. Modernized type hints for Python 3.11+.
 
 v0.9.0 (Nov 15, 2026)
 ---------------------

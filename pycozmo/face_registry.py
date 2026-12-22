@@ -1,8 +1,9 @@
 """Explicit local enrollment using OpenCV LBPH; no data leaves this machine."""
 import os
-from pathlib import Path
 import threading
 import uuid
+from pathlib import Path
+from typing import Any
 
 
 __all__ = ["FaceRegistry"]
@@ -10,17 +11,19 @@ __all__ = ["FaceRegistry"]
 
 class FaceRegistry:
     """Manage explicitly enrolled face samples stored on the local machine."""
-    def __init__(self, cv2, root=None):
+    def __init__(self, cv2: Any, root: str | os.PathLike[str] | None = None) -> None:
         self.cv2 = cv2
         self.root = Path(root or os.environ.get('PYCOZMO_FACE_DIR', Path.home() / '.local/share/pycozmo/faces'))
         self.lock = threading.Lock()
-        self.labels = {}
-        self.model = None
+        self.labels: dict[int, str] = {}
+        self.model: Any = None
         self._train()
 
-    def _train(self):
+    def _train(self) -> None:
         import numpy as np
-        faces, labels, names = [], [], {}
+        faces: list[Any] = []
+        labels: list[int] = []
+        names: dict[int, str] = {}
         if self.root.is_dir():
             for num, folder in enumerate(sorted(self.root.iterdir())):
                 if not folder.is_dir():
@@ -42,9 +45,9 @@ class FaceRegistry:
         with self.lock:
             self.labels, self.model = names, model
 
-    def enroll(self, name, crop):
+    def enroll(self, name: str, crop: Any) -> None:
         """Persist one grayscale face crop and retrain the recognition model."""
-        if not isinstance(name, str) or not name.strip() or len(name) > 40:
+        if not isinstance(name, str) or not name.strip() or len(name) > 40:  # type: ignore[redundant-expr]
             raise ValueError('Name must contain 1 to 40 characters.')
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         folder = self.root / uuid.uuid4().hex
@@ -61,7 +64,7 @@ class FaceRegistry:
             shutil.rmtree(folder, ignore_errors=True)
             raise
 
-    def identify(self, crop):
+    def identify(self, crop: Any) -> str | None:
         """Return the matched name, or None when no sufficiently close match exists."""
         with self.lock:
             if self.model is None:
@@ -69,7 +72,7 @@ class FaceRegistry:
             label, distance = self.model.predict(crop)
             return self.labels.get(label) if distance < 60 else None
 
-    def clear(self):
+    def clear(self) -> None:
         """Delete managed samples while preserving unrelated files in the directory."""
         import shutil
         if self.root.is_dir():

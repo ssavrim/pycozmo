@@ -1,0 +1,85 @@
+"""
+
+Fake client for behavior tests.
+
+"""
+
+import threading
+from typing import Any
+
+from pycozmo import event, robot
+from pycozmo.behavior import WHEEL_FREE_TYPES, Behavior
+
+
+class FakeVision:
+
+    def is_robot_moving(self) -> bool:
+        return False
+
+
+class FakeConn:
+
+    def __init__(self) -> None:
+        self.events: list[Any] = []
+        self.done = threading.Event()
+
+    def post_event(self, evt: Any, *args: Any) -> None:
+        self.events.append(evt)
+        if evt is event.EvtBehaviorDone:
+            self.done.set()
+
+
+class FakeClient:
+    """ Records robot commands. Animations complete immediately. """
+
+    def __init__(self) -> None:
+        self.conn = FakeConn()
+        self.vision = FakeVision()
+        self.camera_config = None
+        self.lift_position = robot.LiftPosition(height=robot.MIN_LIFT_HEIGHT)
+        self.behavior: Behavior | None = None
+        self.anims: list[str] = []
+        self.turns: list[float] = []
+        self.drives: list[float] = []
+        self.stops = 0
+        self.motion_error: str | None = None
+        self.robot_picked_up = False
+        self.robot_on_charger = False
+        self.cliff_data_raw: tuple[int, ...] = (0, 0, 0, 0)
+        self.calibrations: list[tuple[bool, bool]] = []
+        self.lift_heights: list[float] = []
+
+    def play_anim_group(self, name: str, *, allowed_types: Any = None) -> str:
+        # Behaviors never play wheel keyframes.
+        assert allowed_types == WHEEL_FREE_TYPES
+        self.anims.append(name)
+        assert self.behavior is not None
+        self.behavior.dispatch(event.EvtAnimationCompleted, self)
+        return name
+
+    def set_head_angle(self, angle: float) -> None:
+        pass
+
+    def set_lift_height(self, height: float) -> None:
+        self.lift_heights.append(height)
+
+    def calibrate_motors(self, head: bool = True, lift: bool = True) -> None:
+        self.calibrations.append((head, lift))
+
+    def cancel_anim(self) -> None:
+        pass
+
+    def turn_in_place(self, angle: float) -> None:
+        self.turns.append(angle)
+
+    def _wheel_motion_error(self) -> str | None:
+        return self.motion_error
+
+    def drive_wheels(self, left: float, right: float, *, lease: float | None = None) -> None:
+        # A behavior never drives without a time limit.
+        assert lease is not None
+        assert left == right
+        self.drives.append(left)
+
+    def stop_all_motors(self) -> None:
+        self.stops += 1

@@ -342,7 +342,8 @@ class RobotController:
 
         cli = self.client
         result = self._move(
-            lambda: cli.turn_in_place(util.Angle(degrees=sign * speed)), seconds, result, stops, reached=reached)
+            lambda: cli.turn_in_place_at_angular_speed(util.Angle(degrees=sign * speed)), seconds, result, stops,
+            reached=reached)
         # Let the robot come to rest, then report how far it has turned.
         self._sleep(TURN_REST_SECONDS)
         measure()

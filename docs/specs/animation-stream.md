@@ -14,7 +14,7 @@ All values are little-endian.
 | 0x93 | `AnimHead` | host → robot | `uint16 duration_ms`, `int8 angle_deg` |
 | 0x94 | `AnimLift` | host → robot | `uint16 duration_ms`, `uint8 height_mm` |
 | 0x95 | `AnimEvent` | host → robot | `uint8 event_id` (`AnimEventType`) |
-| 0x99 | `AnimBody` | host → robot | `int16 speed`, `int16 curvature_radius_mm` |
+| 0x99 | `AnimBody` | host → robot | `int16 speed`, `int16 radius_mm` |
 | 0xd5 | `AnimationEvent` | robot → host | `uint32 timestamp`, `uint8 anim_id`, `uint8 event_id` (`AnimEventType`) |
 
 `AnimEventType`: `DEVICE_AUDIO_TRIGGER` = 0, `ENERGY_DRAINCUBE_END` = 1, `TAPPED_BLOCK` = 2.
@@ -26,13 +26,13 @@ milliseconds. Durations up to 65,535 ms are valid; animation data uses up to 8,9
 
 ### AnimBody
 
-| `curvature_radius_mm` | Motion | Unit of `speed` |
+| `radius_mm` | Motion | Unit of `speed` |
 | --- | --- | --- |
 | `0x7fff` | straight | mm/s |
 | `0` | turn in place | deg/s |
 | any other value | arc, signed radius (on firmware 2381 the robot drives a circle of about 2.05 times this radius, see below) | mm/s |
 
-The robot computes the wheel speeds. `AnimBody(speed=0, curvature_radius_mm=0x7fff)` stops.
+The robot computes the wheel speeds. `AnimBody(speed=0, radius_mm=0x7fff)` stops.
 
 ### AnimEvent, AnimationEvent
 
@@ -66,7 +66,7 @@ events of other animations are ignored.
 
 ## Validation on a robot
 
-`tools/pycozmo_validate.py` plays these messages on a robot and measures the result with
+`python -m pycozmo.tools.validate` plays these messages on a robot and measures the result with
 `RobotState` (see its help for the tests). Results with firmware 2381, body HW 5:
 
 | Item | Result |
@@ -75,7 +75,7 @@ events of other animations are ignored.
 | `AnimBody` straight, 40 mm/s × 1.5 s | 56 mm for 60 mm, heading 0° |
 | `AnimBody` turn in place, 45 deg/s × 1 s | +41° for +45°: `speed` is in deg/s |
 | `AnimBody` arcs, radius 150 mm at 40 mm/s × 2, 4, 8 s | Positive radius turns left; distance right (chord 305 mm for 320 mm). Heading expected / odometry / floor (protractor, about 5° precision): 31 / 11 / 14°, 61 / 26 / 40° (estimate), 122 / 58 / 60°. The ratio does not tend to 1 on longer arcs. Quarter circle of 707 mm of path (50 mm/s × 14.1 s), odometry heading for a commanded radius of 450 / 200 / 220 mm: +38° / +99° / +89° for +90° expected, i.e. an effective radius of about 1060 / 410 / 455 mm. A commanded radius R gives a circle of about 2.05 R (about 2.4 R at 450 mm, where the heading is small and the odometry error weighs more). Cause not established (the robot may read the value as a diameter). The radius is sent unchanged: the original clips are probably authored for this behaviour. |
-| `AnimHead` / `AnimLift`, 3 s moves | Verified: head 90 % in 3.26 s (40.7°); lift 84.8–85.3 mm for 85 mm in 3.2–3.3 s. `RobotState.lift_height_rad` (named `lift_height_mm` before this was measured) is the arm angle in radians; the height is `45 + 66 × sin(angle)` mm (`pycozmo.robot`) |
+| `AnimHead` / `AnimLift`, 3 s moves | Verified: head 90 % in 3.26 s (40.7°); lift 84.8–85.3 mm for 85 mm in 3.2–3.3 s. `RobotState.lift_angle_rad` (named `lift_height_mm` before this was measured) is the arm angle in radians; the height is `45 + 66 × sin(angle)` mm (`pycozmo.robot`) |
 | `body` test | Straight 95 mm for 100, turn in place 81° for 90°; the `stopped` criterion (wheel speeds of `RobotState`) reports failure although the robot stops, probably another unit issue |
 
 ## Uses of the events (informative)

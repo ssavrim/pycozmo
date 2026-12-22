@@ -42,7 +42,7 @@ The body controller is in charge of:
 - lift motor and encoder
 - backpack LEDs
 - backpack button (on newer models only)
-- Bluetooth LE communication (to cubes and charging platform)
+- radio communication with cubes and charging platforms
 - IR LED
 - cliff sensor
 - batter charging
@@ -50,13 +50,15 @@ The body controller is in charge of:
 The body is powered on with the `Enable` message. The `BodyInfo` message communicates the body hardware version, 
 serial number, and color.
 
-Cubes use Nordic nRF31512 MCU. They are communicated with over Bluetooth LE and provide access to:
+Cubes are communicated with over a proprietary Nordic radio protocol (not Bluetooth LE) and provide access to:
 - LEDs
 - Accelerometers
 - Battery voltage
 
-Some charging platforms (aka "pads") can be communicated with over Bluetooth LE. They contains 3 RGB LEDs that can be
+Some charging platforms (aka "pads") can be communicated with in the same way. They contain 3 RGB LEDs that can be
 controlled, similar to cube LEDs.
+
+See [Object Radio](object_radio.md) for details.
 
 The following sections provide more details on the use of each function.
 
@@ -102,13 +104,15 @@ See `examples/events.py` for example usage.
 Wheels
 ------
 
-The left and the right motor speeds can be controlled directly using the `DriveWheels` and `TurnInPlaceAtSpeed`
-messages. The motors can be stopped using the `StopAllMotors` message.
+The left and the right motor speeds can be controlled directly using the `DriveWheels` message. The `DriveArc`
+message drives along an arc with a given speed and turning radius. A radius of 32767 drives straight and a radius of 0
+turns in place, in which case the speed is in radians per second. The motors can be stopped using the `StopAllMotors`
+message.
 
 The actual speed of wheels is measured with Hall magnetic sensors. The values for each wheel can be
 read through the `lwheel_speed_mmps` and `rwheel_speed_mmps` fields of the `RobotState` message.
 
-In addition, the and `TurnInPlace` message can be used to turn to a specific angle.
+In addition, the `TurnInPlace` message can be used to turn to a specific angle.
 
 
 Localization
@@ -169,7 +173,7 @@ Lift
 The head motor can be controlled directly, using the `DriveLift` and `SetLiftHeight` messages. `SetLiftHeight` is always
 followed by an `AcknowledgeAction` message before the lift start moving.
 
-The actual lift position can be read through the `lift_height_rad` field of the `RobotState` message. It is the angle of
+The actual lift position can be read through the `lift_angle_rad` field of the `RobotState` message. It is the angle of
 the lift arm in radians (`Client.lift_position` converts it to a height). The `lift_inpos` flag
 of the `status` field indicates whether the lift is in position or in motion.
 
@@ -177,6 +181,14 @@ The motor can be stopped using the `StopAllMotors` message.
 
 The robot measures the angle of the lift, relative to its lowest possible position. It is calibrated similar to the
 head motor.
+
+The robot protects the head and lift motors from burning out. If a motor works against a load for about 2 seconds,
+for example when the lift is held by hand, the robot either recalibrates the motor or disables it, so that it can be
+moved freely. When it disables a motor, it sends a `MotorAutoEnabled` message with `enabled` false, and another one
+with `enabled` true when it re-enables the motor, about 2 seconds after the motor has stopped moving. In tests, the
+lift was disabled and re-enabled, and the head was recalibrated instead. PyCozmo reports these messages with the
+`EvtHeadMotorEnabledChange` and `EvtLiftMotorEnabledChange` events and the `head_motor_enabled` and
+`lift_motor_enabled` client attributes.
 
 See `examples/extremes.py` for example usage.
 
@@ -192,8 +204,7 @@ The Cozmo protocol uses a special run-length encoding to compress images.
 
 Display and audio are synchronized by audio messages (`OutputAudio` and `OutputSilence`). 
 
-`AnimationState` message which can be enabled using the `EnableAnimationState` message provide statistics on display
-usage.
+`AnimationState` messages, which are enabled by the `InitAnimController` message, provide statistics on display usage.
 
 See `examples/display_image.py` and `examples/display_lines.py` for example usage.
 
@@ -201,14 +212,8 @@ See `examples/display_image.py` and `examples/display_lines.py` for example usag
 Speaker
 -------
 
-The `OutputAudio` message can be used to transmit 744 audio samples at a time, one message per animation frame
-(30 frames per second), i.e. 22,320 samples per second. `OutputSilence` fills a frame without sound.
-
-The samples are 8-bit and companded like [u-law](https://en.wikipedia.org/wiki/%CE%9C-law_algorithm), but without
-the u-law bias and inversion: bit 7 is the sign, bits 4-6 the segment (position of the highest set bit of
-`magnitude >> 8`, 0 for magnitudes below 256) and bits 0-3 the mantissa (`magnitude >> 4` in segment 0, otherwise
-`(magnitude >> (segment + 3)) & 0xf`), with `magnitude = |sample|` (`-sample - 1` for negative samples). Silence is
-therefore code 0. See `audio.u_law_encoding`.
+The `OutputAudio` message transmits 744 mono samples at a time, at 22,320 samples per second (30 packets per second).
+The samples are 8-bit, with a custom encoding similar to u-law. See [audio encoding and playback](audio.md).
 
 The robot buffers frames sent ahead of playback and plays them on its own clock. Sending each frame just in time makes
 any network delay longer than one frame audible as a gap; `AnimationController` keeps a lead of 7 frames, measured
@@ -220,8 +225,7 @@ while the robot plays nothing for half a second is sent anyway.
 
 Speaker volume can be adjusted with the `SetRobotVolume` message.
  
-`AnimationState` message which can be enabled using the `EnableAnimationState` message provide statistics on audio
-usage.
+`AnimationState` messages, which are enabled by the `InitAnimController` message, provide statistics on audio usage.
 
 See `examples/audio.py` for example usage. 
 
@@ -243,6 +247,10 @@ The `ImageImuData` message provides accelerometer readings at the time of captur
 blur compensation.
  
 See `examples/camera.py` for example usage. 
+
+PyCozmo detects motion in camera images on the computer, as the Cozmo app does: `Client.vision` reports
+`EvtMotionDetected` for motion anywhere in the image and `EvtPeripheralMotion` for motion that builds up at its edges.
+See `examples/motion.py` for example usage.
 
 
 IR LED
@@ -365,14 +373,15 @@ data set to all-zeros. The robot confirms firmware update completion by sending 
 repeats the last chunk ID and has a `status` field set to 10.
 
 
-Bluetooth LE
+Object Radio
 ------------
 
-"Objects", that can be connected to over Bluetooth LE announce their availability with an `ObjectAvailable` message
+"Objects", that can be connected to over radio announce their availability with an `ObjectAvailable` message
 periodically. The `ObjectAvailable` message contains the object type (e.g. light cube 1, 2, 3 or charging pad) and
 the object factory ID which identifies it uniquely.
 
-The `ObjectConnect` message is used to initiate or terminate a connection to objects, using their factory ID.
+The `ObjectConnect` message is used to connect an object to one of 4 slots (0-3), using its factory ID. Factory ID 0
+disconnects the object in a slot.
 
 Connection establishment and termination is announced with the `ObjectConnectionState` message. It contains a temporary
 "object ID" that is used to identify the object for the duration of the connection with it.
@@ -386,8 +395,8 @@ Cubes have 4 RGB LEDs that can be controlled individually.
 A cube has to be "selected" first, using the `CubeId` message. A subsequent `CubeLights` message sets the state of all
 4 cube LEDs.
 
-Cubes can be programmed to perform simple LED light animations autonomously using the `LightState` structure and the
-`CubeId.rotation_period_frames` field.
+Simple LED light animations can be programmed using the `LightState` structure and the
+`CubeId.rotation_period_frames` field. The robot runs them and sends the resulting colors to the cube.
 
 See `examples/cube_lights.py` and `examples/cube_light_animation.py` for example usage.
 
@@ -401,15 +410,15 @@ Cube battery voltage is communicated periodically with `ObjectPowerLevel` messag
 Cube Accelerometers
 -------------------
 
-Cube accelerometer value reception can be enabled with the `StreamObjectAccel` message and are communicated every 30 ms
-with the `ObjectAccel` message.
+Cube accelerometer value reception can be enabled with the `StreamObjectAccel` message. Values are communicated about
+every 35 ms with the `ObjectAccel` message.
 
-In addition, the robot performs basic cube accelerometer ata processing and provides basic events with the following
+In addition, the robot performs basic cube accelerometer data processing and provides basic events with the following
 messages:  
 
 - `ObjectMoved`
 - `ObjectStoppedMoving`
-- `ObjectUpAxisChnaged`
+- `ObjectUpAxisChanged`
 - `ObjectTapped`
 - `ObjectTapFiltered`
 
@@ -417,18 +426,20 @@ messages:
 Animations
 ----------
 
-To play animations, `AnimationState` message have to be enabled first using the `EnableAnimationState` message.
+To play animations, the animation controller has to be initialized first using the `InitAnimController` message. It
+also enables `AnimationState` messages.
 
 Animations are controlled with the `StartAnimation`, `EndAnimation`, and `AbortAnimation` messages.
 
 Keyframes are transferred with the `AnimHead`, `AnimLift`, `AnimBody`, `AnimBackpackLights`, `RecordHeading`,
 `TurnToRecordedHeading`, `AnimEvent`, and `OutputAudio` messages.
+See [animation execution](animations.md) for how the robot executes them.
 
 - `AnimHead` and `AnimLift` carry a 16-bit duration in milliseconds. Angle and height variability of original
   keyframes is drawn on the host before sending.
-- `AnimBody` carries a speed and a curvature radius: `0x7fff` drives straight, `0` turns in place (speed in
+- `AnimBody` carries a speed and a turning radius: `0x7fff` drives straight, `0` turns in place (speed in
   degrees per second), any other value drives an arc. The robot computes the wheel speeds. A body motion ends with
-  `AnimBody(speed=0, curvature_radius_mm=0x7fff)`.
+  `AnimBody(speed=0, radius_mm=0x7fff)`.
 - `AnimEvent` marks a moment of the animation. When the robot plays it, it sends back `AnimationEvent` with its
   timestamp and the animation ID given in `StartAnimation`. `Client` dispatches `EvtAnimationEvent` for the
   current animation.

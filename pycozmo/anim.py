@@ -23,7 +23,7 @@ from . import lights
 from . import procedural_face
 from . import protocol_encoder
 from . import util
-from .json_loader import find_file, load_json_file
+from .json_loader import index_files, load_json_file
 
 
 __all__ = [
@@ -96,7 +96,7 @@ def _face_animation_frames(directory: str, name: str) -> Tuple[Optional[bytes], 
 
 def body_motion_command(radius_mm: Union[float, str], speed: int) -> Tuple[int, int]:
     """
-    Convert a BodyMotion keyframe to the (speed, curvature_radius_mm) pair of AnimBody.
+    Convert a BodyMotion keyframe to the (speed, radius_mm) pair of AnimBody.
 
     The robot drives arcs itself. Speeds are limited to 220 mm/s straight or on an
     arc and 300 deg/s when turning in place (docs/specs/animation-stream.md).
@@ -108,12 +108,10 @@ def body_motion_command(radius_mm: Union[float, str], speed: int) -> Tuple[int, 
             return (_clamp(speed, -MAX_BODY_TURN_SPEED_DEGPS, MAX_BODY_TURN_SPEED_DEGPS),
                     BODY_TURN_IN_PLACE_RADIUS_MM)
         radius_mm = float(radius_mm)
-    # Values beyond int16 become straight (0x7fff) or the minimum.
-    radius = int(radius_mm)
-    if radius >= 0x8000:
-        radius = BODY_STRAIGHT_RADIUS_MM
-    elif radius < -0x8000:
-        radius = -0x8000
+    # Values outside the int16 range would be taken as straight anyway. An arc never becomes a turn in place.
+    radius = int(min(max(radius_mm, -32767), 32766))
+    if radius == 0:
+        radius = 1 if radius_mm > 0 else -1
     return _clamp(speed, -MAX_BODY_SPEED_MMPS, MAX_BODY_SPEED_MMPS), radius
 
 
@@ -126,11 +124,15 @@ def _backpack_color(light: anim_encoder.AnimLight) -> lights.Color:
 class PreprocessedClip(object):
     """ Preprocessed animation clip that can be played back. """
 
-    def __init__(self, keyframes: dict[int, list[protocol_encoder.Packet]] | None = None) -> None:
+    def __init__(self, keyframes: dict[int, list[protocol_encoder.Packet]] | None = None,
+                 duration_ms: int = 0) -> None:
         self.keyframes = keyframes or defaultdict(list)
+        # Clip duration, including the duration of the last keyframes.
+        self.duration_ms = duration_ms
 
     @classmethod
     def keyframe_to_im(cls, keyframe: anim_encoder.AnimProceduralFace) -> Image.Image:
+        """ Render a procedural face keyframe to a 128x32 image. """
         params = [keyframe.center_x, keyframe.center_y, keyframe.scale_x, keyframe.scale_y, keyframe.angle] + \
                  keyframe.left_eye + keyframe.right_eye
         face = procedural_face.ProceduralFace(params)
@@ -144,7 +146,7 @@ class PreprocessedClip(object):
     @classmethod
     def from_anim_clip(cls, clip: anim_encoder.AnimClip, *, allowed_types: Any = None,
                        rng: Optional[random.Random] = None,
-                       face_anim_dir: Optional[Union[str, os.PathLike]] = None,
+                       face_anim_dir: Optional[Union[str, os.PathLike[str]]] = None,
                        audio: Any = None) -> "PreprocessedClip":
         """
         Preprocess all tracks, or only keyframes of the supplied types.
@@ -177,15 +179,22 @@ class PreprocessedClip(object):
                 pkt = protocol_encoder.RecordHeading()
                 keyframes[keyframe.trigger_time_ms].append(pkt)
             elif isinstance(keyframe, anim_encoder.AnimTurnToRecordedHeading):
-                pkt = protocol_encoder.TurnToRecordedHeading()
+                pkt = protocol_encoder.TurnToRecordedHeading(
+                    offset_deg=keyframe.offset_deg,
+                    speed_deg_per_sec=keyframe.speed_deg_per_sec,
+                    accel_deg_per_sec_2=keyframe.accel_deg_per_sec_2,
+                    decel_deg_per_sec_2=keyframe.decel_deg_per_sec_2,
+                    tolerance_deg=keyframe.tolerance_deg,
+                    num_half_revs=keyframe.num_half_revs,
+                    use_shortest_dir=keyframe.use_shortest_dir)
                 keyframes[keyframe.trigger_time_ms].append(pkt)
             elif isinstance(keyframe, anim_encoder.AnimBodyMotion):
                 # The robot drives straight, in place, or on an arc from (speed, radius).
                 speed, radius = body_motion_command(keyframe.radius_mm, keyframe.speed)
-                pkt = protocol_encoder.AnimBody(speed=speed, curvature_radius_mm=radius)
+                pkt = protocol_encoder.AnimBody(speed=speed, radius_mm=radius)
                 keyframes[keyframe.trigger_time_ms].append(pkt)
                 # Stop at the end of the keyframe.
-                pkt = protocol_encoder.AnimBody(speed=0, curvature_radius_mm=BODY_STRAIGHT_RADIUS_MM)
+                pkt = protocol_encoder.AnimBody(speed=0, radius_mm=BODY_STRAIGHT_RADIUS_MM)
                 keyframes[keyframe.trigger_time_ms + keyframe.duration_ms].append(pkt)
             elif isinstance(keyframe, anim_encoder.AnimBackpackLights):
                 left, front, middle, back, right = (_backpack_color(light) for light in (
@@ -250,11 +259,15 @@ class PreprocessedClip(object):
                                if not isinstance(p, protocol_encoder.DisplayImage) or id(p) in face_packets]
                     if not pkts:
                         del keyframes[at]
-        ppclip = cls(keyframes=keyframes)
+        duration_ms = max((getattr(keyframe, "trigger_time_ms", 0) + getattr(keyframe, "duration_ms", 0)
+                           for keyframe in clip.keyframes), default=0)
+        ppclip = cls(keyframes=keyframes, duration_ms=duration_ms)
         return ppclip
 
 
 class LightAnimation:
+    """ Light animation with per-LED colors and timing. """
+
     # TODO: create play method for light animations
     __slots__ = [
         "on_colors",
@@ -267,8 +280,8 @@ class LightAnimation:
     ]
 
     def __init__(self,
-                 on_colors: list[list],
-                 off_colors: list[list],
+                 on_colors: list[list[float]],
+                 off_colors: list[list[float]],
                  on_period: list[int],
                  off_period: list[int],
                  transition_on_period: list[int],
@@ -284,6 +297,8 @@ class LightAnimation:
 
 
 class CubeAnimation(LightAnimation):
+    """ Cube light animation. """
+
     __slots__ = [
         "duration",
         "rotation_period"
@@ -296,6 +311,7 @@ class CubeAnimation(LightAnimation):
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
+        """ Create from JSON data. """
         return cls(on_colors=data['pattern']['onColors'],
                    off_colors=data['pattern']['offColors'],
                    on_period=data['pattern']['onPeriod_ms'],
@@ -308,6 +324,8 @@ class CubeAnimation(LightAnimation):
 
 
 class BackpackAnimation(LightAnimation):
+    """ Backpack light animation. """
+
     __slots__: list[str] = []
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -315,6 +333,7 @@ class BackpackAnimation(LightAnimation):
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
+        """ Create from JSON data. """
         return cls(on_colors=data['onColors'],
                    off_colors=data['offColors'],
                    on_period=data['onPeriod_ms'],
@@ -325,6 +344,7 @@ class BackpackAnimation(LightAnimation):
 
 
 class AnimationGroupMember:
+    """ Animation group member: an animation, its weight and the conditions for choosing it. """
 
     __slots__ = [
         "name",
@@ -356,6 +376,7 @@ class AnimationGroupMember:
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
+        """ Create from JSON data. """
         return cls(name=data['Name'],
                    weight=data['Weight'],
                    cooldown_time=data['CooldownTime_Sec'],
@@ -366,6 +387,7 @@ class AnimationGroupMember:
 
 
 class AnimationGroup:
+    """ Group of animations to choose from. """
 
     __slots__ = [
         "members",
@@ -383,6 +405,7 @@ class AnimationGroup:
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
+        """ Create from JSON data. """
         animations = [AnimationGroupMember.from_json(a) for a in data['Animations']]
         return cls(animations)
 
@@ -401,14 +424,18 @@ class AnimationGroup:
 
 
 def load_trigger_map(resource_dir: str, map_relative_path: str) -> Iterator[tuple[str, str, Any]]:
+    """ Load a trigger map, yielding event names, animation names and animation JSON data. """
     json_data = load_json_file(os.path.join(resource_dir, map_relative_path))
+    # Searching the directory for each animation is slow.
+    files = index_files(resource_dir)
     for pair in json_data['Pairs']:
-        anim_file = find_file(resource_dir, pair['AnimName'] + '.json')
+        anim_file = files.get(pair['AnimName'] + '.json')
         if anim_file:
             yield pair['CladEvent'], pair['AnimName'], load_json_file(anim_file)
 
 
 def load_animation_groups(resource_dir: str) -> dict[str, AnimationGroup]:
+    """ Load animation groups from Cozmo's resources, by trigger name. """
     start_time = time.perf_counter()
     animation_groups: dict[str, AnimationGroup] = {}
     trigger_map_loader = load_trigger_map(resource_dir, os.path.join('cozmo_resources', 'assets',
@@ -421,6 +448,7 @@ def load_animation_groups(resource_dir: str) -> dict[str, AnimationGroup]:
 
 
 def load_cube_animation_groups(resource_dir: str) -> dict[str, list[CubeAnimation]]:
+    """ Load cube light animation groups from Cozmo's resources, by trigger name. """
     start_time = time.perf_counter()
     cube_animation_groups: dict[str, list[CubeAnimation]] = {}
     trigger_map_loader = load_trigger_map(resource_dir,
@@ -436,6 +464,7 @@ def load_cube_animation_groups(resource_dir: str) -> dict[str, list[CubeAnimatio
 
 
 def load_backpack_light_patterns(resource_dir: str) -> dict[str, BackpackAnimation]:
+    """ Load backpack light patterns from Cozmo's resources, by name. """
     backpack_light_patterns: dict[str, BackpackAnimation] = {}
     json_data = load_json_file(os.path.join(resource_dir, 'cozmo_resources', 'config',
                                'engine', 'lights', 'backpackLights', 'backpackLightPatterns.json'))

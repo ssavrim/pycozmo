@@ -21,7 +21,7 @@ dependencies (pip 25.1 or newer) and run the checks:
 
 ```bash
 python -m pip install -e . --group dev
-flake8
+ruff check
 mypy
 pytest
 ```
@@ -93,7 +93,7 @@ Actuators:
 
 On-board functions (see [docs/functions.md](docs/functions.md) for details):
 - [x] Wi-Fi AP
-- [x] Bluetooth LE
+- [x] Cube and charging platform radio
 - [x] Localization
 - [x] Path tracking
 - [x] NV RAM storage
@@ -104,14 +104,14 @@ Off-board functions (see [docs/offboard_functions.md](docs/offboard_functions.md
 - [x] Cozmo animations from FlatBuffers .bin files (frame timing verified on a robot; audio events and some tracks are not played)
 - [ ] Personality engine - partial, work in progress
 - [ ] Cozmo behaviors - partial, work in progress
-- [x] Basic camera motion detection (OpenCV; sensitive to camera motion)
+- [x] Motion detection
 - [ ] Visual object detection (cubes and charging platform; Bluetooth discovery is available)
 - [ ] Cube marker recognition
 - [x] Basic face detection (OpenCV Haar cascade; OpenCV)
 - [x] Basic local face recognition (OpenCV LBPH; OpenCV)
 - [ ] Facial expression estimation
 - [ ] Pet detection
-- [ ] Camera calibration
+- [x] Camera calibration
 - [ ] Navigation map building
 - [x] Text-to-speech via an independently installed eSpeak NG (not the original Cozmo voice)
 - [ ] Songs
@@ -130,24 +130,29 @@ If you have ideas for other functionality [share them via GitHub](https://github
 Tools
 -----
 
-- [pycozmo_app.py](tools/pycozmo_app.py) - an alternative Cozmo application, implementing off-board functions
+The tools are installed as commands with PyCozmo.
+
+- [pycozmo_app](pycozmo/tools/app.py) - an alternative Cozmo application, implementing off-board functions
     ([video](https://youtu.be/gMEc6RzIm-E)).
-- [pycozmo_dump.py](tools/pycozmo_dump.py) - a command-line application that can read and annotate Cozmo communication
+- [pycozmo_dump](pycozmo/tools/dump.py) - a command-line application that can read and annotate Cozmo communication
     from [pcap files](https://en.wikipedia.org/wiki/Pcap) or capture it live using
     [pypcap](https://github.com/pynetwork/pypcap).
-- [pycozmo_replay.py](tools/pycozmo_replay.py) - a basic command-line application that can replay .pcap files back to
+- [pycozmo_replay](pycozmo/tools/replay.py) - a basic command-line application that can replay .pcap files back to
     Cozmo.
-- [pycozmo_tts_dataset.py](tools/pycozmo_tts_dataset.py) - builds a speech dataset of Cozmo's voice from captures of
+- [pycozmo_tts_dataset](pycozmo/tools/tts_dataset.py) - builds a speech dataset of Cozmo's voice from captures of
     the Cozmo app talking to the robot (see [docs/tts_dataset.md](docs/tts_dataset.md)).
-- [pycozmo_anim.py](tools/pycozmo_anim.py) - a tool for examining and manipulating animation files.
-- [pycozmo_update.py](tools/pycozmo_update.py) - a tool for over-the-air (OTA) updates of Cozmo's firmware.
-- [pycozmo_protocol_generator.py](tools/pycozmo_protocol_generator.py) - a tool for generating Cozmo protocol encoder
-    code.
-- [pycozmo_mcp.py](tools/pycozmo_mcp.py) - an [MCP](https://modelcontextprotocol.io/) server that lets an AI assistant look
-    through Cozmo's camera, move it in short bounded steps, light it and make it talk
+- [pycozmo_anim](pycozmo/tools/anim.py) - a tool for examining and manipulating animation files.
+- [pycozmo_update](pycozmo/tools/update.py) - a tool for over-the-air (OTA) updates of Cozmo's firmware.
+- [pycozmo_mcp](pycozmo/tools/mcp.py) - an [MCP](https://modelcontextprotocol.io/) server that lets an AI assistant
+    look through Cozmo's camera, move it in short bounded steps, light it and make it talk
     ([specification](docs/specs/mcp-server.md); `pip install pycozmo[mcp]`).
+- [protocol_generator](pycozmo/tools/protocol_generator.py) - a development tool for generating Cozmo protocol encoder
+    code, run with `python -m pycozmo.tools.protocol_generator`. It is not installed as a command.
+- [validate](pycozmo/tools/validate.py) and [markers_eval](pycozmo/tools/markers_eval.py) - development tools that
+    check animation playback on a robot and measure marker recognition, run with `python -m pycozmo.tools.validate`
+    and `python -m pycozmo.tools.markers_eval`.
 
-**Note**: PyCozmo and `pycozmo_protocol_generator.py` in particular could be used as a base for creating a Cozmo protocol
+**Note**: PyCozmo and its protocol generator in particular could be used as a base for creating a Cozmo protocol
 encoder code generator for languages other than Python (C/C++, Java, etc.).
  
 
@@ -171,6 +176,7 @@ Advanced:
 - [rc.py](examples/rc.py) - turns Cozmo into an RC tank that can be driven with an XBox 360 Wireless controller or 
     Logitech Gamepad F310
 - [video.py](examples/video.py) - demonstrates visualizing video captured from the camera back on display
+- [motion.py](examples/motion.py) - demonstrates camera motion detection: Cozmo's eyes look toward motion
 - [cube_lights.py](examples/cube_lights.py) - demonstrates cube connection and LED control
 - [cube_light_animation.py](examples/cube_light_animation.py) - demonstrates cube LED animation control
 - [charger_lights.py](examples/charger_lights.py) - demonstrates Cozmo charging platform LED control
@@ -186,12 +192,21 @@ Advanced:
 PyCozmo In The Wild
 -------------------
 
-- [Expressive Eyes](https://git.brl.ac.uk/ca2-chambers/expressive-eyes) - rendering various facial expressions using
+- [Expressive Eyes](https://github.com/CatherineChambers/Expressive-Eyes) - rendering various facial expressions using
     PyCozmo's procedural_face module
 - an [application](https://github.com/paulbaumgarten/paulbaumgarten/blob/6d9025ec715e0b5f133ce9b7e39e74a5389c5334/myp/cozmo/assets/02-camera.py)
     that recognizes [ArUco markers](https://docs.opencv.org/master/d5/dae/tutorial_aruco_detection.html), using OpenCV
 - a [ROS2 driver](https://github.com/solosito/cozmo_ros2_ws/)
 - another [ROS2 driver](https://github.com/brean/cozmo_ros)
+- [sim-to-real reinforcement learning](https://github.com/kapoorkrish/cozmo-rl), with policies trained in simulation
+    and run on Cozmo
+- [SmartCozmo](https://github.com/sun4git/SmartCozmo) - an LLM brain with voice chat
+- [cozmo-oss](https://github.com/qaemu/cozmo-oss) - a GPT voice assistant on a Raspberry Pi
+- [cozmo-direct-control](https://github.com/3D-aslan/cozmo-direct-control) - direct control with LLM voice chat
+- [cozmo-companion](https://github.com/vicorio27/cozmo-companion) - controls Cozmo without the official app
+- a Cozmo [controller](https://github.com/feagi/embodiment-controllers) for the FEAGI framework
+- [sobotify](https://github.com/hhuebert/sobotify) - a framework for turning robots into social robots, with Cozmo
+    support
 
 
 Connecting to Cozmo over Wi-Fi
@@ -281,8 +296,8 @@ own copy of the Cozmo Android application 3.4.0 (an XAPK, or the APK with
 `main.1204.com.anki.cozmo.obb`, or the OBB alone):
 
 ```bash
-pycozmo_resources.py prepare cozmo-3.4.0.xapk      # or: prepare app.apk --obb main.1204.com.anki.cozmo.obb
-pycozmo_resources.py verify
+pycozmo_resources prepare cozmo-3.4.0.xapk      # or: prepare app.apk --obb main.1204.com.anki.cozmo.obb
+pycozmo_resources verify
 ```
 
 The files are not downloaded by PyCozmo. If you do not have them, `docs/specs/resources.md` explains how to get them
@@ -307,10 +322,9 @@ cli.play_anim(name, allowed_types=(anim_encoder.AnimProceduralFace,
                                    anim_encoder.AnimHeadAngle))
 ```
 
-Wwise `.wem` audio can be played with `cli.play_wem(path)` after installing
-`vgmstream-cli` separately. Supply its executable path as `decoder=` if needed.
-The default decoded duration limit is 60 seconds. To play original animations
-with their sound, enable it on the animation library (needs `vgmstream-cli`):
+WWise `.wem` audio can be played with `cli.play_wem(path)`. PyCozmo decodes it itself; WWise Vorbis needs the
+codebooks that `pycozmo_resources download` fetches. The default decoded duration limit is 60 seconds. To play
+original animations with their sound, enable it on the animation library:
 
 ```python
 from pycozmo import anim_library
@@ -351,7 +365,7 @@ establish safe autonomous operation on a table or guarantee stop delivery.
 
 For local face and motion detection and face recognition, OpenCV with its contrib
 modules (`opencv-contrib-python-headless`) is a dependency of the package.
-`pycozmo.vision.FaceVision(callback, face_dir=...)` accepts PIL camera frames via
+`pycozmo.face_vision.FaceVision(callback, face_dir=...)` accepts PIL camera frames via
 `submit`; the callback receives face rectangles, image dimensions, a monotonic
 timestamp, a recognized name or `None`, and a motion score. Call `close()` when
 finished. Recognition requires explicit `enroll(name)` with a recently detected
