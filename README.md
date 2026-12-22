@@ -142,6 +142,7 @@ The tools are installed as commands with PyCozmo.
 - [pycozmo_tts_dataset](pycozmo/tools/tts_dataset.py) - builds a speech dataset of Cozmo's voice from captures of
     the Cozmo app talking to the robot (see [docs/tts_dataset.md](docs/tts_dataset.md)).
 - [pycozmo_anim](pycozmo/tools/anim.py) - a tool for examining and manipulating animation files.
+- [pycozmo_render](pycozmo/tools/render.py) - renders animations to MP4 or GIF without a robot (needs ffmpeg).
 - [pycozmo_update](pycozmo/tools/update.py) - a tool for over-the-air (OTA) updates of Cozmo's firmware.
 - [pycozmo_mcp](pycozmo/tools/mcp.py) - an [MCP](https://modelcontextprotocol.io/) server that lets an AI assistant
     look through Cozmo's camera, move it in short bounded steps, light it and make it talk

@@ -715,6 +715,11 @@ class AnimLight(object):
         self.blue = float(blue)
         self.ir = float(ir)
 
+    def rgb(self) -> tuple[int, int, int]:
+        """ Red, green and blue as integers, from 0 to 255. """
+        red, green, blue = (round(min(max(c, 0.0), 1.0) * 255) for c in (self.red, self.green, self.blue))
+        return red, green, blue
+
     def to_dict(self) -> list[float]:
         """ Convert to a dictionary. """
         return [
@@ -881,6 +886,10 @@ class AnimProceduralFace(AnimKeyframe):
         assert len(self.left_eye) == 19
         self.right_eye = list(right_eye)  # [float]
         assert len(self.right_eye) == 19
+
+    def face_params(self) -> list[float]:
+        """ Face parameters in the order that procedural_face.ProceduralFace expects. """
+        return [self.center_x, self.center_y, self.scale_x, self.scale_y, self.angle] + self.left_eye + self.right_eye
 
     def to_dict(self) -> dict[str, Any]:
         return {
