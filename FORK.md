@@ -13,6 +13,7 @@ Where the fork differs from upstream on purpose:
   `_drive()` and `_turn()` helpers of `ThreadedBehavior`, and never play wheel keyframes.
 - `pycozmo/conn.py` is the fork's transport (prioritized stop, checked acknowledgements). Port upstream's fixes to it
   by hand.
+- CI runs all 15 combinations of system and Python version, which the ruleset of `master` requires by name.
 - `pycozmo.face_vision` detects and recognizes faces; `pycozmo.vision` is upstream's motion detection.
 
 ## Keeping up with zayfod

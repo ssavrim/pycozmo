@@ -31,8 +31,8 @@ The installation command requires pip 25.1 or newer.
 | Build documentation as in CI | `sphinx-build -W --keep-going -b html docs/source docs/source/build/html` |
 
 Use the relevant focused tests during development. For Python changes, run
-`ruff check`, `mypy`, and `pytest`; all three must pass (CI runs them with
-Python 3.11 to 3.15 on Linux, and a subset on Windows and macOS). For Sphinx documentation changes,
+`ruff check`, `mypy`, and `pytest`; all three must pass (CI runs them on
+Linux, Windows and macOS with Python 3.11 to 3.15). For Sphinx documentation changes,
 build the docs. Remove stale `__pycache__` directories if tests behave
 unexpectedly after switching branches.
 Report which checks ran, failures, unavailable dependencies, and what remains
