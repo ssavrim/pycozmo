@@ -173,7 +173,7 @@ Lift
 The head motor can be controlled directly, using the `DriveLift` and `SetLiftHeight` messages. `SetLiftHeight` is always
 followed by an `AcknowledgeAction` message before the lift start moving.
 
-The actual lift position can be read through the `lift_height_rad` field of the `RobotState` message. It is the angle of
+The actual lift position can be read through the `lift_angle_rad` field of the `RobotState` message. It is the angle of
 the lift arm in radians (`Client.lift_position` converts it to a height). The `lift_inpos` flag
 of the `status` field indicates whether the lift is in position or in motion.
 
@@ -204,8 +204,7 @@ The Cozmo protocol uses a special run-length encoding to compress images.
 
 Display and audio are synchronized by audio messages (`OutputAudio` and `OutputSilence`). 
 
-`AnimationState` message which can be enabled using the `EnableAnimationState` message provide statistics on display
-usage.
+`AnimationState` messages, which are enabled by the `InitAnimController` message, provide statistics on display usage.
 
 See `examples/display_image.py` and `examples/display_lines.py` for example usage.
 
@@ -226,8 +225,7 @@ while the robot plays nothing for half a second is sent anyway.
 
 Speaker volume can be adjusted with the `SetRobotVolume` message.
  
-`AnimationState` message which can be enabled using the `EnableAnimationState` message provide statistics on audio
-usage.
+`AnimationState` messages, which are enabled by the `InitAnimController` message, provide statistics on audio usage.
 
 See `examples/audio.py` for example usage. 
 
@@ -249,6 +247,10 @@ The `ImageImuData` message provides accelerometer readings at the time of captur
 blur compensation.
  
 See `examples/camera.py` for example usage. 
+
+PyCozmo detects motion in camera images on the computer, as the Cozmo app does: `Client.vision` reports
+`EvtMotionDetected` for motion anywhere in the image and `EvtPeripheralMotion` for motion that builds up at its edges.
+See `examples/motion.py` for example usage.
 
 
 IR LED
@@ -424,7 +426,8 @@ messages:
 Animations
 ----------
 
-To play animations, `AnimationState` message have to be enabled first using the `EnableAnimationState` message.
+To play animations, the animation controller has to be initialized first using the `InitAnimController` message. It
+also enables `AnimationState` messages.
 
 Animations are controlled with the `StartAnimation`, `EndAnimation`, and `AbortAnimation` messages.
 

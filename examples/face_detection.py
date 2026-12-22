@@ -3,10 +3,11 @@
 import time
 
 import pycozmo
-from pycozmo.vision import FaceVision
+from pycozmo.face_vision import FaceVision
 
 
-def on_detection(faces, width, height, timestamp, name, motion):
+def on_detection(faces: list[list[int]], width: int, height: int, timestamp: float, name: str | None,
+                 motion: float) -> None:
     if faces:
         print(f"Faces: {faces}, image: {width}x{height}, identity: {name or 'unknown'}")
 

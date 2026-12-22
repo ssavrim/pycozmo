@@ -21,7 +21,7 @@ dependencies (pip 25.1 or newer) and run the checks:
 
 ```bash
 python -m pip install -e . --group dev
-flake8
+ruff check
 mypy
 pytest
 ```
@@ -104,14 +104,14 @@ Off-board functions (see [docs/offboard_functions.md](docs/offboard_functions.md
 - [x] Cozmo animations from FlatBuffers .bin files (frame timing verified on a robot; audio events and some tracks are not played)
 - [ ] Personality engine - partial, work in progress
 - [ ] Cozmo behaviors - partial, work in progress
-- [x] Basic camera motion detection (OpenCV; sensitive to camera motion)
+- [x] Motion detection
 - [ ] Visual object detection (cubes and charging platform; Bluetooth discovery is available)
 - [ ] Cube marker recognition
 - [x] Basic face detection (OpenCV Haar cascade; OpenCV)
 - [x] Basic local face recognition (OpenCV LBPH; OpenCV)
 - [ ] Facial expression estimation
 - [ ] Pet detection
-- [ ] Camera calibration
+- [x] Camera calibration
 - [ ] Navigation map building
 - [x] Text-to-speech via an independently installed eSpeak NG (not the original Cozmo voice)
 - [ ] Songs
@@ -176,6 +176,7 @@ Advanced:
 - [rc.py](examples/rc.py) - turns Cozmo into an RC tank that can be driven with an XBox 360 Wireless controller or 
     Logitech Gamepad F310
 - [video.py](examples/video.py) - demonstrates visualizing video captured from the camera back on display
+- [motion.py](examples/motion.py) - demonstrates camera motion detection: Cozmo's eyes look toward motion
 - [cube_lights.py](examples/cube_lights.py) - demonstrates cube connection and LED control
 - [cube_light_animation.py](examples/cube_light_animation.py) - demonstrates cube LED animation control
 - [charger_lights.py](examples/charger_lights.py) - demonstrates Cozmo charging platform LED control
@@ -364,7 +365,7 @@ establish safe autonomous operation on a table or guarantee stop delivery.
 
 For local face and motion detection and face recognition, OpenCV with its contrib
 modules (`opencv-contrib-python-headless`) is a dependency of the package.
-`pycozmo.vision.FaceVision(callback, face_dir=...)` accepts PIL camera frames via
+`pycozmo.face_vision.FaceVision(callback, face_dir=...)` accepts PIL camera frames via
 `submit`; the callback receives face rectangles, image dimensions, a monotonic
 timestamp, a recognized name or `None`, and a motion score. Call `close()` when
 finished. Recognition requires explicit `enroll(name)` with a recently detected

@@ -101,7 +101,7 @@ _REQUIRED = (
 _OBB_NAME_RE = re.compile(r"main\.(\d+)\.com\.anki\.cozmo\.obb$")
 
 ProgressCallback = Callable[[str, float], None]
-PathLike = Union[str, os.PathLike]
+PathLike = Union[str, os.PathLike[str]]
 
 
 class ResourceError(exception.PyCozmoException):
@@ -181,7 +181,7 @@ class _Source:
     apk_sha256: Optional[str] = None
     version_code: Optional[int] = None
     version_name: Optional[str] = None
-    closers: List = dataclasses.field(default_factory=list)
+    closers: List[Any] = dataclasses.field(default_factory=list)
 
     def close(self) -> None:
         for c in reversed(self.closers):
@@ -207,7 +207,7 @@ def _sha256_file(path: pathlib.Path, progress: Optional[ProgressCallback] = None
         return _sha256_stream(f, progress, stage, path.stat().st_size)
 
 
-def _snapshot(path: pathlib.Path, workdir: pathlib.Path, closers: List) -> Any:
+def _snapshot(path: pathlib.Path, workdir: pathlib.Path, closers: List[Any]) -> Any:
     """
     Copy an input file to an anonymous temporary file.
 
@@ -265,7 +265,7 @@ def _version_from_obb_name(name: str) -> Optional[int]:
 
 def _open_sources(source: pathlib.Path, obb: Optional[pathlib.Path], workdir: pathlib.Path,
                   progress: Optional[ProgressCallback]) -> _Source:
-    closers = []    # type: List
+    closers = []    # type: List[Any]
     try:
         src = _read_sources(source, obb, workdir, closers, progress)
     except BaseException:
@@ -276,7 +276,7 @@ def _open_sources(source: pathlib.Path, obb: Optional[pathlib.Path], workdir: pa
     return src
 
 
-def _read_sources(source: pathlib.Path, obb: Optional[pathlib.Path], workdir: pathlib.Path, closers: List,
+def _read_sources(source: pathlib.Path, obb: Optional[pathlib.Path], workdir: pathlib.Path, closers: List[Any],
                   progress: Optional[ProgressCallback]) -> _Source:
     """ Open snapshots of the inputs. Everything to close is appended to ``closers``. """
     f = _snapshot(source, workdir, closers)

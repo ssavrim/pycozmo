@@ -5,7 +5,7 @@ Cozmo procedural face rendering.
 """
 
 from functools import lru_cache
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 import random
 
 from PIL import Image, ImageDraw
@@ -38,14 +38,8 @@ Y_FACTOR = 0.25
 RESAMPLE = Image.Resampling.NEAREST
 
 
-def _draw_shape(draw, method, xy, *args, **kwargs):
-    """Skip empty inverted shapes produced by some original face keyframes."""
-    (x0, y0), (x1, y1) = xy
-    if x1 >= x0 and y1 >= y0:
-        getattr(draw, method)(xy, *args, **kwargs)
-
-
 class ProceduralBase:
+    """ Base class for procedural face parts. Parameters are stored in a list shared by the face, eyes and lids. """
 
     __slots__ = (
         "params",
@@ -78,6 +72,7 @@ class ProceduralBase:
 
 
 class ProceduralLid(ProceduralBase):
+    """ Procedural eye lid. """
 
     __slots__ = (
         "y_offset",
@@ -98,6 +93,7 @@ class ProceduralLid(ProceduralBase):
 
     @property
     def y(self) -> float:
+        """ Vertical position, 0.0-1.0. """
         return self.params[self.offset + 0]
 
     @y.setter
@@ -106,6 +102,7 @@ class ProceduralLid(ProceduralBase):
 
     @property
     def angle(self) -> float:
+        """ Angle in degrees. """
         return self.params[self.offset + 1]
 
     @angle.setter
@@ -114,6 +111,7 @@ class ProceduralLid(ProceduralBase):
 
     @property
     def bend(self) -> float:
+        """ Bend, 0.0-1.0. """
         return self.params[self.offset + 2]
 
     @bend.setter
@@ -122,10 +120,12 @@ class ProceduralLid(ProceduralBase):
 
     @classmethod
     @lru_cache(maxsize=3)
-    def get_black(cls, width, height):
+    def get_black(cls, width: int, height: int) -> Image.Image:
+        """ Return a black image of the given size. """
         return Image.new("1", (width, height), color=0)
 
     def render(self, im: Image.Image) -> None:
+        """ Draw the lid onto an eye image. """
         # Lid image
         lid = Image.new("1", (self.width * 2, self.height * 2), color=0)
 
@@ -137,14 +137,19 @@ class ProceduralLid(ProceduralBase):
         y1 = self.height - 1 - self.half_eye_height
         x2 = self.width + self.scale_factor_lid_height
         y2 = self.height - 1 + lid_height
-        _draw_shape(draw, "rectangle", ((x1, y1), (x2, y2)), fill=1)
+        draw.rectangle(((x1, y1), (x2, y2)), fill=1)
 
         bend_height = int(self.eye_height * (1.0 - self.y) * self.bend)
         x3 = self.width - self.scale_factor_lid_bend
         y3 = self.height - 1 + lid_height - bend_height
         x4 = self.width + self.scale_factor_lid_bend
         y4 = self.height - 1 + lid_height + bend_height
-        _draw_shape(draw, "chord", ((x3, y3), (x4, y4)), 0, 180, fill=1)
+        if bend_height >= 0:
+            # Lid edge bulges down into the eye.
+            draw.chord(((x3, y3), (x4, y4)), 0, 180, fill=1)
+        else:
+            # Negative bend: lid edge curves up, so cut the upper half-ellipse out of the lid.
+            draw.chord(((x3, y4), (x4, y3)), 180, 360, fill=0)
 
         # Rotate
         lid = lid.rotate(self.angle + self.angle_offset, resample=RESAMPLE, expand=0)
@@ -157,6 +162,7 @@ class ProceduralLid(ProceduralBase):
 
 
 class ProceduralEye(ProceduralBase):
+    """ Procedural eye with upper and lower lids. """
 
     __slots__ = (
         "corner_radius",
@@ -180,6 +186,7 @@ class ProceduralEye(ProceduralBase):
 
     @property
     def center_x(self) -> float:
+        """ Horizontal offset. """
         return self.params[self.offset + 0]
 
     @center_x.setter
@@ -188,6 +195,7 @@ class ProceduralEye(ProceduralBase):
 
     @property
     def center_y(self) -> float:
+        """ Vertical offset. """
         return self.params[self.offset + 1]
 
     @center_y.setter
@@ -196,6 +204,7 @@ class ProceduralEye(ProceduralBase):
 
     @property
     def scale_x(self) -> float:
+        """ Horizontal scale. """
         return self.params[self.offset + 2]
 
     @scale_x.setter
@@ -204,6 +213,7 @@ class ProceduralEye(ProceduralBase):
 
     @property
     def scale_y(self) -> float:
+        """ Vertical scale. """
         return self.params[self.offset + 3]
 
     @scale_y.setter
@@ -212,6 +222,7 @@ class ProceduralEye(ProceduralBase):
 
     @property
     def angle(self) -> float:
+        """ Angle in degrees. """
         return self.params[self.offset + 4]
 
     @angle.setter
@@ -220,6 +231,7 @@ class ProceduralEye(ProceduralBase):
 
     @property
     def lower_inner_radius_x(self) -> float:
+        """ Horizontal radius of the lower inner corner, 0.0-1.0. """
         return self.params[self.offset + 5]
 
     @lower_inner_radius_x.setter
@@ -228,6 +240,7 @@ class ProceduralEye(ProceduralBase):
 
     @property
     def lower_inner_radius_y(self) -> float:
+        """ Vertical radius of the lower inner corner, 0.0-1.0. """
         return self.params[self.offset + 6]
 
     @lower_inner_radius_y.setter
@@ -236,6 +249,7 @@ class ProceduralEye(ProceduralBase):
 
     @property
     def lower_outer_radius_x(self) -> float:
+        """ Horizontal radius of the lower outer corner, 0.0-1.0. """
         return self.params[self.offset + 7]
 
     @lower_outer_radius_x.setter
@@ -244,6 +258,7 @@ class ProceduralEye(ProceduralBase):
 
     @property
     def lower_outer_radius_y(self) -> float:
+        """ Vertical radius of the lower outer corner, 0.0-1.0. """
         return self.params[self.offset + 8]
 
     @lower_outer_radius_y.setter
@@ -252,6 +267,7 @@ class ProceduralEye(ProceduralBase):
 
     @property
     def upper_inner_radius_x(self) -> float:
+        """ Horizontal radius of the upper inner corner, 0.0-1.0. """
         return self.params[self.offset + 9]
 
     @upper_inner_radius_x.setter
@@ -260,6 +276,7 @@ class ProceduralEye(ProceduralBase):
 
     @property
     def upper_inner_radius_y(self) -> float:
+        """ Vertical radius of the upper inner corner, 0.0-1.0. """
         return self.params[self.offset + 10]
 
     @upper_inner_radius_y.setter
@@ -268,6 +285,7 @@ class ProceduralEye(ProceduralBase):
 
     @property
     def upper_outer_radius_x(self) -> float:
+        """ Horizontal radius of the upper outer corner, 0.0-1.0. """
         return self.params[self.offset + 11]
 
     @upper_outer_radius_x.setter
@@ -276,76 +294,85 @@ class ProceduralEye(ProceduralBase):
 
     @property
     def upper_outer_radius_y(self) -> float:
+        """ Vertical radius of the upper outer corner, 0.0-1.0. """
         return self.params[self.offset + 12]
 
     @upper_outer_radius_y.setter
     def upper_outer_radius_y(self, value: float) -> None:
         self.params[self.offset + 12] = value
 
+    @staticmethod
+    def _draw_rect(draw: ImageDraw.ImageDraw, x3: float, y3: float, x4: float, y4: float) -> None:
+        # Large corner radii make the corners overlap and invert the box of the rectangle between them, which
+        # Pillow rejects. There is nothing to fill between the corners then.
+        if x4 >= x3 and y4 >= y3:
+            draw.rectangle(((x3, y3), (x4, y4)), fill=1)
+
     def _render_inner_rect(self, draw: ImageDraw.ImageDraw, y1: float, x2: float, y2: float) -> None:
         x3 = x2 - int(self.corner_radius * max(self.upper_inner_radius_x, self.lower_inner_radius_x))
         y3 = y1 + int(self.corner_radius * self.upper_inner_radius_y)
         x4 = x2
         y4 = y2 - int(self.corner_radius * self.lower_inner_radius_y)
-        _draw_shape(draw, "rectangle", ((x3, y3), (x4, y4)), fill=1)
+        self._draw_rect(draw, x3, y3, x4, y4)
 
     def _render_upper_rect(self, draw: ImageDraw.ImageDraw, x1: float, y1: float, x2: float) -> None:
         x3 = x1 + int(self.corner_radius * self.upper_outer_radius_x)
         y3 = y1
         x4 = x2 - int(self.corner_radius * self.upper_inner_radius_x)
         y4 = y1 + int(self.corner_radius * max(self.upper_outer_radius_y, self.upper_inner_radius_y))
-        _draw_shape(draw, "rectangle", ((x3, y3), (x4, y4)), fill=1)
+        self._draw_rect(draw, x3, y3, x4, y4)
 
     def _render_outer_rect(self, draw: ImageDraw.ImageDraw, x1: float, y1: float, y2: float) -> None:
         x3 = x1
         y3 = y1 + int(self.corner_radius * self.upper_outer_radius_y)
         x4 = x1 + int(self.corner_radius * max(self.upper_outer_radius_x, self.lower_outer_radius_x))
         y4 = y2 - int(self.corner_radius * self.lower_outer_radius_y)
-        _draw_shape(draw, "rectangle", ((x3, y3), (x4, y4)), fill=1)
+        self._draw_rect(draw, x3, y3, x4, y4)
 
     def _render_lower_rect(self, draw: ImageDraw.ImageDraw, x1: float, x2: float, y2: float) -> None:
         x3 = x1 + int(self.corner_radius * self.lower_outer_radius_x)
         y3 = y2 - int(self.corner_radius * max(self.lower_outer_radius_y, self.lower_inner_radius_y))
         x4 = x2 - int(self.corner_radius * self.lower_inner_radius_x)
         y4 = y2
-        _draw_shape(draw, "rectangle", ((x3, y3), (x4, y4)), fill=1)
+        self._draw_rect(draw, x3, y3, x4, y4)
 
     def _render_center_rect(self, draw: ImageDraw.ImageDraw, x1: float, y1: float, x2: float, y2: float) -> None:
         x3 = x1 + int(self.corner_radius * max(self.upper_outer_radius_x, self.lower_outer_radius_x)) - 2
         y3 = y1 + int(self.corner_radius * max(self.upper_outer_radius_y, self.upper_inner_radius_y)) - 1
         x4 = x2 - int(self.corner_radius * max(self.upper_inner_radius_x, self.lower_inner_radius_x)) + 2
         y4 = y2 - int(self.corner_radius * max(self.lower_outer_radius_y, self.lower_inner_radius_y)) + 1
-        _draw_shape(draw, "rectangle", ((x3, y3), (x4, y4)), fill=1)
+        self._draw_rect(draw, x3, y3, x4, y4)
 
     def _render_lower_inner_pie(self, draw: ImageDraw.ImageDraw, x2: float, y2: float) -> None:
         x3 = x2 - 2 * int(self.corner_radius * self.lower_inner_radius_x)
         y3 = y2 - 2 * int(self.corner_radius * self.lower_inner_radius_y)
         x4 = x2
         y4 = y2
-        _draw_shape(draw, "pieslice", ((x3, y3), (x4, y4)), 0, 90, fill=1)
+        draw.pieslice(((x3, y3), (x4, y4)), 0, 90, fill=1)
 
     def _render_upper_inner_pie(self, draw: ImageDraw.ImageDraw, y1: float, x2: float) -> None:
         x3 = x2 - 2 * int(self.corner_radius * self.upper_inner_radius_x)
         y3 = y1
         x4 = x2
         y4 = y1 + 2 * int(self.corner_radius * self.upper_inner_radius_y)
-        _draw_shape(draw, "pieslice", ((x3, y3), (x4, y4)), 270, 360, fill=1)
+        draw.pieslice(((x3, y3), (x4, y4)), 270, 360, fill=1)
 
     def _render_upper_outer_pie(self, draw: ImageDraw.ImageDraw, x1: float, y1: float) -> None:
         x3 = x1
         y3 = y1
         x4 = x1 + 2 * int(self.corner_radius * self.upper_outer_radius_x)
         y4 = y1 + 2 * int(self.corner_radius * self.upper_outer_radius_y)
-        _draw_shape(draw, "pieslice", ((x3, y3), (x4, y4)), 180, 270, fill=1)
+        draw.pieslice(((x3, y3), (x4, y4)), 180, 270, fill=1)
 
     def _render_lower_outer_pie(self, draw: ImageDraw.ImageDraw, x1: float, y2: float) -> None:
         x3 = x1
         y3 = y2 - 2 * int(self.corner_radius * self.lower_outer_radius_y)
         x4 = x1 + 2 * int(self.corner_radius * self.lower_outer_radius_x)
         y4 = y2
-        _draw_shape(draw, "pieslice", ((x3, y3), (x4, y4)), 90, 180, fill=1)
+        draw.pieslice(((x3, y3), (x4, y4)), 90, 180, fill=1)
 
     def render(self, im: Image.Image) -> None:
+        """ Draw the eye onto a face image. """
         # Eye image
         eye = Image.new("1", (self.width, self.height), color=0)
 
@@ -387,6 +414,7 @@ class ProceduralEye(ProceduralBase):
 
 
 class ProceduralFace(ProceduralBase):
+    """ Procedural face with two eyes, described by 43 parameters: 5 for the face and 19 for each eye. """
 
     __slots__ = (
         "eyes",
@@ -420,7 +448,7 @@ class ProceduralFace(ProceduralBase):
                 0.0, 0.0, 0.0,
                 0.0, 0.0, 0.0,
             ]
-        if not isinstance(params, list) or len(params) < 5 + 19 + 19:
+        if len(params) < 5 + 19 + 19:
             raise ValueError("Procedural face parameters must be a list of 43 floating point values.")
         super().__init__(params, 0, width, height)
         eye_offset = int(self.width / 5)
@@ -431,6 +459,7 @@ class ProceduralFace(ProceduralBase):
 
     @property
     def center_x(self) -> float:
+        """ Horizontal offset. """
         return self.params[self.offset + 0]
 
     @center_x.setter
@@ -439,6 +468,7 @@ class ProceduralFace(ProceduralBase):
 
     @property
     def center_y(self) -> float:
+        """ Vertical offset. """
         return self.params[self.offset + 1]
 
     @center_y.setter
@@ -447,6 +477,7 @@ class ProceduralFace(ProceduralBase):
 
     @property
     def scale_x(self) -> float:
+        """ Horizontal scale. """
         return self.params[self.offset + 2]
 
     @scale_x.setter
@@ -455,6 +486,7 @@ class ProceduralFace(ProceduralBase):
 
     @property
     def scale_y(self) -> float:
+        """ Vertical scale. """
         return self.params[self.offset + 3]
 
     @scale_y.setter
@@ -463,6 +495,7 @@ class ProceduralFace(ProceduralBase):
 
     @property
     def angle(self) -> float:
+        """ Angle in degrees. """
         return self.params[self.offset + 4]
 
     @angle.setter
@@ -470,6 +503,7 @@ class ProceduralFace(ProceduralBase):
         self.params[self.offset + 4] = value
 
     def render(self) -> Image.Image:
+        """ Render the face to a black and white image. """
         # Background image
         im = Image.new("1", (self.width, self.height), color=0)
 
@@ -533,10 +567,10 @@ class ProceduralFaceGenerator:
     BLINK_SCALE_Y = 0.01
     BLINK_STEPS = robot.FRAME_RATE // 6
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.current_face = ProceduralFace()
 
-    def _blink(self):
+    def _blink(self) -> Iterator[Image.Image]:
         """ Generate blink animation. """
 
         # Create blink face at the position of the current face.
@@ -565,7 +599,7 @@ class ProceduralFaceGenerator:
             im2 = Image.fromarray(np_im2)
             yield im2
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Image.Image | None]:
         """ Generate eye animation. """
 
         while True:

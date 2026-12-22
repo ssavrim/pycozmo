@@ -24,25 +24,26 @@ The installation command requires pip 25.1 or newer.
 | Purpose | Command |
 | --- | --- |
 | Install the editable package and development dependencies | `python -m pip install -e . --group dev` |
-| Lint | `flake8` |
+| Lint | `ruff check` |
 | Check types using the project configuration | `mypy` |
 | Run Python tests | `pytest` |
-| Run focused protocol tests | `pytest pycozmo/tests/test_protocol_reference.py` |
+| Run focused protocol tests | `pytest tests/test_protocol_reference.py` |
 | Build documentation as in CI | `sphinx-build -W --keep-going -b html docs/source docs/source/build/html` |
 
 Use the relevant focused tests during development. For Python changes, run
-`flake8`, `mypy`, and `pytest`; all three must pass (CI runs them on Linux,
-Windows and macOS with Python 3.11 to 3.15). For Sphinx documentation changes,
+`ruff check`, `mypy`, and `pytest`; all three must pass (CI runs them with
+Python 3.11 to 3.15 on Linux, and a subset on Windows and macOS). For Sphinx documentation changes,
 build the docs. Remove stale `__pycache__` directories if tests behave
 unexpectedly after switching branches.
 Report which checks ran, failures, unavailable dependencies, and what remains
 unverified on hardware. CI requirements are defined in
 [the Python workflow](.github/workflows/pythonpackage.yml).
+mypy runs in strict mode, so new functions need type hints.
 
 ## Code and generated files
 
-- Follow PEP 8 and the existing docstring and typing conventions. The flake8
-  line-length limit is 120; use `.flake8` and `pyproject.toml` as the source
+- Follow PEP 8 and the existing docstring and typing conventions. The
+  line-length limit is 120; use `pyproject.toml` as the source
   of lint and type-check settings. Preserve Python 3.11 compatibility; type
   hints use Python 3.11+ syntax (`list[int]`, `X | None`).
 - Order each module as: module docstring, imports (standard library,
@@ -56,7 +57,7 @@ unverified on hardware. CI requirements are defined in
   `pycozmo/CozmoAnim/cozmo_anim.fbs` and regenerate bindings when needed rather
   than hand-editing them.
 - Keep protocol changes consistent with the reference tests and
-  `pycozmo/tests/protocol_reference.json`; document discrepancies with the
+  `tests/protocol_reference.json`; document discrepancies with the
   original protocol rather than concealing them by changing expected values.
 - Keep dependency declarations in `pyproject.toml` and the tracked `uv.lock`
   consistent when dependencies change.
@@ -72,8 +73,11 @@ unverified on hardware. CI requirements are defined in
   `[project.scripts]` in `pyproject.toml`. `protocol_generator.py`, `validate.py`
   (on a robot) and `markers_eval.py` are development tools run with
   `python -m pycozmo.tools.<name>`.
+- `pycozmo/behavior/`: behaviors, one module per class, and reaction triggers.
+  `vision.py`: motion detection. `face_vision.py`: faces (fork).
 - `examples/`: runnable scripts. `docs/`: protocol and hardware notes in
   Markdown. `docs/source/`: Sphinx API docs. `scripts/`: fork maintenance.
+- `tests/`: pytest tests, laid out like the package.
 
 ## Robot behavior and data
 
@@ -109,6 +113,10 @@ deliberate and listed there, and credit outside contributors there and with a
 or the Cozmo resources (tests that use the resources are skipped when they are
 absent). Keep this file concise and durable; link to detailed specifications
 rather than copying them or recording temporary task progress here.
+
+- Write new tests in pytest style (plain `assert`, fixtures), not `unittest.TestCase`.
+- Never add links to agent sessions or "Generated with Claude Code" lines to pull requests or commit messages.
+  Credit an agent only with a `Co-authored-by` trailer in commit messages.
 
 - [Codex: custom instructions with AGENTS.md](https://developers.openai.com/codex/guides/agents-md/)
 - [Claude Code: project memory and imports](https://code.claude.com/docs/en/memory)

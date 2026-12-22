@@ -5,7 +5,6 @@ Cozmo protocol frame representation and encoding and decoding.
 """
 
 import struct
-from typing import Any
 
 from .logger import logger_protocol
 from .protocol_ast import FrameType, PacketType
@@ -39,6 +38,7 @@ class Frame(object):
         self.pkts = pkts
 
     def to_bytes(self) -> bytes:
+        """ Encode the frame to bytes. """
         writer = BinaryWriter()
         self.to_writer(writer)
         return writer.dumps()
@@ -54,6 +54,7 @@ class Frame(object):
         writer.write_object(pkt)
 
     def to_writer(self, writer: BinaryWriter) -> None:
+        """ Encode the frame to a binary writer. """
         writer.write_bytes(FRAME_ID)
         writer.write(self.type.value, "B")
         writer.write((self.first_seq + 1) % 0x10000, "H")
@@ -84,6 +85,7 @@ class Frame(object):
 
     @classmethod
     def from_bytes(cls, buffer: bytes) -> "Frame":
+        """ Decode a frame from bytes. """
         reader = BinaryReader(buffer)
         obj = cls.from_reader(reader)
         return obj
@@ -95,7 +97,7 @@ class Frame(object):
         res: Packet
         if pkt_type == PacketType.COMMAND or pkt_type == PacketType.EVENT:
             pkt_id = reader.read("B")
-            pkt_class: Any = PACKETS_BY_ID.get(pkt_id)
+            pkt_class = PACKETS_BY_ID.get(pkt_id)
             if pkt_class:
                 res = pkt_class.from_reader(reader)
             else:
@@ -131,6 +133,7 @@ class Frame(object):
 
     @classmethod
     def from_reader(cls, reader: BinaryReader) -> "Frame":
+        """ Decode a frame from a binary reader. Packets that cannot be decoded are skipped. """
         if len(reader.buffer) < MIN_FRAME_SIZE:
             raise ValueError("Invalid frame.")
 

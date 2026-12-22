@@ -2,6 +2,7 @@
 """Connect a discovered cube and cycle its lights (requires a nearby cube)."""
 import threading
 import time
+from typing import Any
 
 import pycozmo
 
@@ -25,7 +26,7 @@ with pycozmo.connect() as cli:
     ready = threading.Event()
     result: dict[str, int] = {}
 
-    def on_connection(_client, packet):
+    def on_connection(_client: Any, packet: Any) -> None:
         if packet.factory_id == factory_id and packet.connected:
             result['object_id'] = packet.object_id
             ready.set()

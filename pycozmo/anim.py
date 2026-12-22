@@ -23,7 +23,7 @@ from . import lights
 from . import procedural_face
 from . import protocol_encoder
 from . import util
-from .json_loader import find_file, load_json_file
+from .json_loader import index_files, load_json_file
 
 
 __all__ = [
@@ -132,6 +132,7 @@ class PreprocessedClip(object):
 
     @classmethod
     def keyframe_to_im(cls, keyframe: anim_encoder.AnimProceduralFace) -> Image.Image:
+        """ Render a procedural face keyframe to a 128x32 image. """
         params = [keyframe.center_x, keyframe.center_y, keyframe.scale_x, keyframe.scale_y, keyframe.angle] + \
                  keyframe.left_eye + keyframe.right_eye
         face = procedural_face.ProceduralFace(params)
@@ -145,7 +146,7 @@ class PreprocessedClip(object):
     @classmethod
     def from_anim_clip(cls, clip: anim_encoder.AnimClip, *, allowed_types: Any = None,
                        rng: Optional[random.Random] = None,
-                       face_anim_dir: Optional[Union[str, os.PathLike]] = None,
+                       face_anim_dir: Optional[Union[str, os.PathLike[str]]] = None,
                        audio: Any = None) -> "PreprocessedClip":
         """
         Preprocess all tracks, or only keyframes of the supplied types.
@@ -265,6 +266,8 @@ class PreprocessedClip(object):
 
 
 class LightAnimation:
+    """ Light animation with per-LED colors and timing. """
+
     # TODO: create play method for light animations
     __slots__ = [
         "on_colors",
@@ -277,8 +280,8 @@ class LightAnimation:
     ]
 
     def __init__(self,
-                 on_colors: list[list],
-                 off_colors: list[list],
+                 on_colors: list[list[float]],
+                 off_colors: list[list[float]],
                  on_period: list[int],
                  off_period: list[int],
                  transition_on_period: list[int],
@@ -294,6 +297,8 @@ class LightAnimation:
 
 
 class CubeAnimation(LightAnimation):
+    """ Cube light animation. """
+
     __slots__ = [
         "duration",
         "rotation_period"
@@ -306,6 +311,7 @@ class CubeAnimation(LightAnimation):
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
+        """ Create from JSON data. """
         return cls(on_colors=data['pattern']['onColors'],
                    off_colors=data['pattern']['offColors'],
                    on_period=data['pattern']['onPeriod_ms'],
@@ -318,6 +324,8 @@ class CubeAnimation(LightAnimation):
 
 
 class BackpackAnimation(LightAnimation):
+    """ Backpack light animation. """
+
     __slots__: list[str] = []
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -325,6 +333,7 @@ class BackpackAnimation(LightAnimation):
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
+        """ Create from JSON data. """
         return cls(on_colors=data['onColors'],
                    off_colors=data['offColors'],
                    on_period=data['onPeriod_ms'],
@@ -335,6 +344,7 @@ class BackpackAnimation(LightAnimation):
 
 
 class AnimationGroupMember:
+    """ Animation group member: an animation, its weight and the conditions for choosing it. """
 
     __slots__ = [
         "name",
@@ -366,6 +376,7 @@ class AnimationGroupMember:
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
+        """ Create from JSON data. """
         return cls(name=data['Name'],
                    weight=data['Weight'],
                    cooldown_time=data['CooldownTime_Sec'],
@@ -376,6 +387,7 @@ class AnimationGroupMember:
 
 
 class AnimationGroup:
+    """ Group of animations to choose from. """
 
     __slots__ = [
         "members",
@@ -393,6 +405,7 @@ class AnimationGroup:
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
+        """ Create from JSON data. """
         animations = [AnimationGroupMember.from_json(a) for a in data['Animations']]
         return cls(animations)
 
@@ -411,14 +424,18 @@ class AnimationGroup:
 
 
 def load_trigger_map(resource_dir: str, map_relative_path: str) -> Iterator[tuple[str, str, Any]]:
+    """ Load a trigger map, yielding event names, animation names and animation JSON data. """
     json_data = load_json_file(os.path.join(resource_dir, map_relative_path))
+    # Searching the directory for each animation is slow.
+    files = index_files(resource_dir)
     for pair in json_data['Pairs']:
-        anim_file = find_file(resource_dir, pair['AnimName'] + '.json')
+        anim_file = files.get(pair['AnimName'] + '.json')
         if anim_file:
             yield pair['CladEvent'], pair['AnimName'], load_json_file(anim_file)
 
 
 def load_animation_groups(resource_dir: str) -> dict[str, AnimationGroup]:
+    """ Load animation groups from Cozmo's resources, by trigger name. """
     start_time = time.perf_counter()
     animation_groups: dict[str, AnimationGroup] = {}
     trigger_map_loader = load_trigger_map(resource_dir, os.path.join('cozmo_resources', 'assets',
@@ -431,6 +448,7 @@ def load_animation_groups(resource_dir: str) -> dict[str, AnimationGroup]:
 
 
 def load_cube_animation_groups(resource_dir: str) -> dict[str, list[CubeAnimation]]:
+    """ Load cube light animation groups from Cozmo's resources, by trigger name. """
     start_time = time.perf_counter()
     cube_animation_groups: dict[str, list[CubeAnimation]] = {}
     trigger_map_loader = load_trigger_map(resource_dir,
@@ -446,6 +464,7 @@ def load_cube_animation_groups(resource_dir: str) -> dict[str, list[CubeAnimatio
 
 
 def load_backpack_light_patterns(resource_dir: str) -> dict[str, BackpackAnimation]:
+    """ Load backpack light patterns from Cozmo's resources, by name. """
     backpack_light_patterns: dict[str, BackpackAnimation] = {}
     json_data = load_json_file(os.path.join(resource_dir, 'cozmo_resources', 'config',
                                'engine', 'lights', 'backpackLights', 'backpackLightPatterns.json'))

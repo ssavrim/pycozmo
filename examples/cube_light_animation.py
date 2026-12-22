@@ -2,6 +2,7 @@
 """Connect a cube and play animations of its lights (requires a nearby cube and the prepared resources)."""
 import threading
 import time
+from typing import Any
 
 import pycozmo
 from pycozmo import cube_lights
@@ -26,7 +27,7 @@ with pycozmo.connect() as cli:
     ready = threading.Event()
     result: dict[str, int] = {}
 
-    def on_connection(_client, packet):
+    def on_connection(_client: Any, packet: Any) -> None:
         if packet.factory_id == factory_id and packet.connected:
             result['object_id'] = packet.object_id
             ready.set()

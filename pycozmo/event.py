@@ -20,6 +20,8 @@ __all__ = [
     "EvtRobotReady",
     "EvtPacketReceived",
     "EvtNewRawCameraImage",
+    "EvtMotionDetected",
+    "EvtPeripheralMotion",
     "EvtRobotMovingChange",
     "EvtRobotCarryingBlockChange",
     "EvtRobotPickingOrPlacingChange",
@@ -82,52 +84,63 @@ class EvtNewRawCameraImage(Event):
     """ Triggered when a new raw image is received from the robot's camera. """
 
 
+class EvtMotionDetected(Event):
+    """ Triggered when motion is detected in a camera image. Passes a motion_detector.Motion . """
+
+
+class EvtPeripheralMotion(Event):
+    """
+    Triggered when motion builds up at the left, right or top edge of the camera image. Passes a
+    motion_detector.PeripheralMotion .
+    """
+
+
 class EvtRobotMovingChange(Event):
-    pass
+    """ Triggered when the robot has started or stopped moving. """
 
 
 class EvtRobotCarryingBlockChange(Event):
-    pass
+    """ Triggered when the robot has started or stopped carrying a cube. """
 
 
 class EvtRobotPickingOrPlacingChange(Event):
-    pass
+    """ Triggered when the robot has started or stopped picking up or placing a cube. """
 
 
 class EvtRobotPickedUpChange(Event):
-    pass
+    """ Triggered when the robot has been picked up or put down. """
 
 
 class EvtRobotBodyAccModeChange(Event):
-    pass
+    """ Triggered when the IS_BODY_ACC_MODE status flag changes. """
 
 
 class EvtRobotFallingChange(Event):
-    pass
+    """ Triggered when the robot has started or stopped falling. """
 
 
 class EvtRobotAnimatingChange(Event):
-    pass
+    """ Triggered when the robot has started or stopped playing an animation. """
 
 
 class EvtRobotPathingChange(Event):
-    pass
+    """ Triggered when the robot has started or stopped following a path. """
 
 
 class EvtRobotLiftInPositionChange(Event):
-    pass
+    """ Triggered when the lift has reached or left its target position. """
 
 
 class EvtRobotHeadInPositionChange(Event):
-    pass
+    """ Triggered when the head has reached or left its target position. """
 
 
 class EvtRobotAnimBufferFullChange(Event):
-    pass
+    """ Triggered when the robot animation buffer has become full or has free space. """
 
 
 class EvtRobotAnimatingIdleChange(Event):
-    pass
+    """ Triggered when the IS_ANIMATING_IDLE status flag changes. """
 
 
 class EvtRobotOnChargerChange(Event):
@@ -139,15 +152,15 @@ class EvtRobotChargingChange(Event):
 
 
 class EvtCliffDetectedChange(Event):
-    pass
+    """ Triggered when the robot has detected a cliff or the cliff is gone. """
 
 
 class EvtRobotWheelsMovingChange(Event):
-    pass
+    """ Triggered when the wheels have started or stopped moving. """
 
 
 class EvtChargerOOSChange(Event):
-    pass
+    """ Triggered when the IS_CHARGER_OOS status flag changes. """
 
 
 class EvtHeadMotorEnabledChange(Event):
@@ -170,7 +183,7 @@ STATUS_EVENTS = {
     robot.RobotStatusFlag.LIFT_IN_POS: EvtRobotLiftInPositionChange,
     robot.RobotStatusFlag.HEAD_IN_POS: EvtRobotHeadInPositionChange,
     robot.RobotStatusFlag.IS_ANIM_BUFFER_FULL: EvtRobotAnimBufferFullChange,
-    robot.RobotStatusFlag.IS_ANIMATING_IDLE: EvtRobotAnimatingChange,
+    robot.RobotStatusFlag.IS_ANIMATING_IDLE: EvtRobotAnimatingIdleChange,
     robot.RobotStatusFlag.IS_ON_CHARGER: EvtRobotOnChargerChange,
     robot.RobotStatusFlag.IS_CHARGING: EvtRobotChargingChange,
     robot.RobotStatusFlag.CLIFF_DETECTED: EvtCliffDetectedChange,
@@ -192,11 +205,11 @@ class EvtRobotTapped(Event):
 
 
 class EvtAudioCompleted(Event):
-    pass
+    """ Triggered when audio playback has completed. """
 
 
 class EvtAnimationCompleted(Event):
-    pass
+    """ Triggered when an animation has completed. """
 
 
 class EvtAnimationEvent(Event):
@@ -209,11 +222,11 @@ class EvtAnimationEvent(Event):
 
 
 class EvtReactionTrigger(Event):
-    pass
+    """ Triggered to start a reaction. Not used yet. """
 
 
 class EvtBehaviorDone(Event):
-    pass
+    """ Triggered when a behavior has completed. """
 
 
 class Dispatcher(object):
@@ -225,15 +238,18 @@ class Dispatcher(object):
         self.dispatch_handlers: collections.defaultdict[Any, list[Handler]] = collections.defaultdict(list)
 
     def add_child_dispatcher(self, child: "Dispatcher") -> None:
+        """ Add a dispatcher that receives all events dispatched by this one. """
         self.dispatch_children.append(child)
 
     def del_child_dispatcher(self, child: "Dispatcher") -> None:
+        """ Remove a child dispatcher. """
         try:
             self.dispatch_children.remove(child)
         except ValueError:
             pass
 
     def add_handler(self, event: Any, f: Callable[..., Any], one_shot: bool = False) -> Handler:
+        """ Add a function that handles an event. One-shot handlers are removed after their first call. """
         handler = Handler(f, one_shot=one_shot)
         self.dispatch_handlers[event].append(handler)
         return handler
@@ -248,9 +264,11 @@ class Dispatcher(object):
                 return
 
     def del_all_handlers(self) -> None:
+        """ Remove all event handlers. """
         self.dispatch_handlers = collections.defaultdict(list)
 
     def dispatch(self, event: Any, *args: Any, **kwargs: Any) -> None:
+        """ Call the handlers of an event with the given arguments, then dispatch it to child dispatchers. """
         # Dispatch to the handlers registered at this point. Handlers may add or remove handlers.
         handlers = list(self.dispatch_handlers[event])
         if any(handler.one_shot for handler in handlers):
@@ -264,6 +282,7 @@ class Dispatcher(object):
             child.dispatch(event, *args, **kwargs)
 
     def wait_for(self, evt: Any, timeout: float | None = None) -> None:
+        """ Wait for an event. Raises Timeout after timeout seconds, if given. """
         e = threading.Event()
         self.add_handler(evt, lambda *args: e.set(), one_shot=True)
         if not e.wait(timeout):

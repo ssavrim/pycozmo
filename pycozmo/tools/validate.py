@@ -72,9 +72,9 @@ class State:
 
     @staticmethod
     def lift_height_mm(pkt):
-        """ Lift height from RobotState, whose ``lift_height_rad`` field is the arm angle in radians
+        """ Lift height from RobotState, whose ``lift_angle_rad`` field is the arm angle in radians
         (about -0.2 at rest, 0.7 fully up on firmware 2381). """
-        return robot.LIFT_PIVOT_HEIGHT.mm + robot.LIFT_ARM_LENGTH.mm * math.sin(pkt.lift_height_rad)
+        return robot.LIFT_PIVOT_HEIGHT.mm + robot.LIFT_ARM_LENGTH.mm * math.sin(pkt.lift_angle_rad)
 
     def on_state(self, cli, pkt):
         del cli
@@ -826,7 +826,7 @@ def test_edges(cli, state, report, ctx):
                                                             edges.CliffRetreat.BACKUP_MM))
             commands = retreat.first()
             end = time.monotonic() + 15.0
-            while commands is not None and time.monotonic() < end:
+            while commands is not None and time.monotonic() < end:  # type: ignore[redundant-expr]
                 for command in commands:
                     if command[0] == "wheels":
                         cli.drive_wheels(command[1], command[2])

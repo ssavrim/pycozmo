@@ -15,13 +15,14 @@ import pathlib
 import shutil
 import sys
 import urllib.request
+from collections.abc import Callable
 from typing import Any
 
 from pycozmo import resources
 from pycozmo import util
 
 
-def progress_printer():
+def progress_printer() -> Callable[[str, float], None]:
     last: dict[str, Any] = {"stage": None, "step": -1}
 
     def show(stage: str, fraction: float) -> None:
@@ -177,7 +178,7 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def main():
+def main() -> None:
     args = parse_args()
     commands = {
         "status": do_status,

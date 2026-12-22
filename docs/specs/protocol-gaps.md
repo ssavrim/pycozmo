@@ -1,8 +1,8 @@
 # Protocol gaps
 
 The messages that the original application exchanges with the robot, compared with the ones that PyCozmo declares
-(`pycozmo/protocol_declaration.py`). Machine-readable reference: `pycozmo/tests/protocol_reference.json`, checked by
-`pycozmo/tests/test_protocol_reference.py`.
+(`pycozmo/protocol_declaration.py`). Machine-readable reference: `tests/protocol_reference.json`, checked by
+`tests/test_protocol_reference.py`.
 
 Confidence: **Specified** (precise, tested), **Assumed** (reasonable choice), **Not validated** (declared from the
 original application but not tried on a robot), **Not modeled**.

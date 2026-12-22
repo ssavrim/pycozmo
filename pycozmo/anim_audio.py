@@ -59,7 +59,7 @@ DEFAULT_FADE_MS = 30
 #: Maximum resolution depth of nested containers.
 MAX_DEPTH = 8
 
-PathLike = Union[str, os.PathLike]
+PathLike = Union[str, os.PathLike[str]]
 
 
 class AudioEventError(ValueError):
@@ -405,7 +405,7 @@ class AnimAudioRenderer:
         self.store = store
         self.rng = rng or resolver.rng
         self.max_samples = int(max_seconds * SAMPLE_RATE)
-        self._cache = collections.OrderedDict()     # type: collections.OrderedDict
+        self._cache = collections.OrderedDict()     # type: collections.OrderedDict[Any, Any]
         self._cache_size = cache_size
 
     @classmethod

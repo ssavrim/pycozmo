@@ -215,11 +215,13 @@ def synthesize_speech(text: str, *, voice: str = "en", words_per_minute: int = 1
     The generated audio is converted to Cozmo packets. No voice data or eSpeak
     binaries are included. The generated clip is limited to 60 seconds.
     """
-    if not isinstance(text, str) or not text.strip() or len(text) > 2000:
+    if not isinstance(text, str) or not text.strip() or len(text) > 2000:  # type: ignore[redundant-expr]
         raise ValueError("Text must contain 1 to 2000 characters")
-    if not isinstance(voice, str) or not voice or len(voice) > 64 or voice.startswith('-'):
+    if (not isinstance(voice, str) or not voice  # type: ignore[redundant-expr]
+            or len(voice) > 64 or voice.startswith('-')):
         raise ValueError("Invalid voice")
-    if isinstance(words_per_minute, bool) or not isinstance(words_per_minute, int) or not 80 <= words_per_minute <= 450:
+    if (isinstance(words_per_minute, bool) or not isinstance(words_per_minute, int)  # type: ignore[redundant-expr]
+            or not 80 <= words_per_minute <= 450):
         raise ValueError("Speech rate must be an integer from 80 to 450 words per minute")
     with tempfile.TemporaryDirectory(prefix="pycozmo-speech-") as tmp:
         wav_path = Path(tmp) / "speech.wav"

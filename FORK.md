@@ -7,6 +7,14 @@ acceleration and duration limits, a 10 s cap on wheel commands, leases, stop on 
 recognition, preparation of the original resources from the user's APK, an MCP server, a speech dataset tool and
 the robot validation tool. [CHANGES.md](CHANGES.md) and [docs/specs/](docs/specs/) describe them.
 
+Where the fork differs from upstream on purpose:
+
+- `Brain` does not drive unless it is created with `motion=True`. Behaviors that drive set `drives = True`, use the
+  `_drive()` and `_turn()` helpers of `ThreadedBehavior`, and never play wheel keyframes.
+- `pycozmo/conn.py` is the fork's transport (prioritized stop, checked acknowledgements). Port upstream's fixes to it
+  by hand.
+- `pycozmo.face_vision` detects and recognizes faces; `pycozmo.vision` is upstream's motion detection.
+
 ## Keeping up with zayfod
 
 The fork merges upstream; it does not rebase any more, so zayfod/master stays an ancestor of the fork's master.
