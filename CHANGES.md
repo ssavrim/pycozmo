@@ -12,6 +12,9 @@ Unreleased
       its modules `config` and `reaction_trigger`; `pycozmo.behavior` still exports the same names.
     - `Client.drive_wheels()` accelerations no longer accept None.
     - `pycozmo.brain.BEHAVIOR_TIMEOUT` is replaced by `Behavior.max_runtime`.
+- Merged upstream PyCozmo up to fa68171 (#93, #145 to #147): the off-line animation renderer and `pycozmo_render`,
+    faster display image encoding and an ImageDecoder fix. In the fork, the renderer scales the backpack light colors
+    of clips, which are fractions of the full intensity, to 0-255 with the new `AnimLight.rgb()`.
 - Fixed pings being held back while the send window is full, in the fork's transport, which could make the robot
     drop the connection. As in upstream, they are sent right away.
 - `Brain(motion=True)` lets the brain drive: off the charger, toward motion and to pounce on it. It is off by default,
@@ -260,6 +263,7 @@ Unreleased
     lift_height_mm field is renamed to lift_angle_rad (thanks to Sebastien Savrimoutou / ssavrim).
 - Fixed animations failing with a ValueError after 255 animations, because the animation ID was not wrapped to one
     byte (thanks to Sebastien Savrimoutou / ssavrim and Gaétan / gaetsiffert).
+- Fixed ImageDecoder shifting parts of some images by a column, when a blank column follows a drawn one.
 - Errors in the connection send thread are now logged instead of ignored (thanks to Arthur / RetroAndDev).
 - Fixed animations playing slower than intended. An empty frame was added after every keyframe. Keyframes are now
     sent in the frame that contains their trigger time (thanks to MarkDrei and Gaétan / gaetsiffert).
@@ -288,6 +292,10 @@ Unreleased
 - Loading animation groups, and so starting the brain, is about 1 s faster. Resource files are indexed once instead of
     being searched for each group.
 - Made the conversion of camera images to JPEG about 60 times faster.
+- Made the encoding of display images about 10 times faster. Animations start sooner when first played.
+- Added off-line animation rendering: pycozmo.anim_renderer turns animation clips into per-frame display,
+    head, lift and backpack light states, and pycozmo_render renders them to MP4 or GIF without a robot
+    (thanks to MarkDrei).
 
 v0.10.0 (Dec 21, 2026)
 ----------------------

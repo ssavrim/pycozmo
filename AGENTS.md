@@ -48,7 +48,8 @@ mypy runs in strict mode, so new functions need type hints.
   hints use Python 3.11+ syntax (`list[int]`, `X | None`).
 - Order each module as: module docstring, imports (standard library,
   third-party, local, separated by blank lines), `__all__`, constants,
-  variables, classes, functions.
+  variables, classes, functions. In new code, import PyCozmo modules one per
+  line (`from . import event`), not several in one statement.
 - `pycozmo/protocol_encoder.py` is generated. Change
   `pycozmo/protocol_declaration.py` or `pycozmo/protocol_generator.py`, then
   regenerate it with `python -m pycozmo.tools.protocol_generator` and include

@@ -57,6 +57,7 @@ pycozmo_update = "pycozmo.tools.update:main"
 pycozmo_resources = "pycozmo.tools.resources:main"
 pycozmo_tts_dataset = "pycozmo.tools.tts_dataset:main"
 pycozmo_mcp = "pycozmo.tools.mcp:main"
+pycozmo_render = "pycozmo.tools.render:main"
 
 [dependency-groups]
 test = ["pytest"]

@@ -13,7 +13,9 @@ Where the fork differs from upstream on purpose:
   `_drive()` and `_turn()` helpers of `ThreadedBehavior`, and never play wheel keyframes.
 - `pycozmo/conn.py` is the fork's transport (prioritized stop, checked acknowledgements). Port upstream's fixes to it
   by hand.
-- CI runs all 15 combinations of system and Python version, which the ruleset of `master` requires by name.
+- CI runs all 15 combinations of system and Python version. The ruleset of `master` requires the Linux and Windows
+  ones, `docs` and `package` by name, so renaming a job blocks merges. The macOS ones are not required: GitHub often
+  has no macOS runner free.
 - `pycozmo.face_vision` detects and recognizes faces; `pycozmo.vision` is upstream's motion detection.
 
 ## Keeping up with zayfod
