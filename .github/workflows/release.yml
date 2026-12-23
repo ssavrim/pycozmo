@@ -18,6 +18,9 @@ on:
 
 jobs:
   build:
+    # Only upstream publishes: in a fork, a version tag would try to release it to PyPI under upstream's name. The
+    # other jobs need this one, so they are skipped too.
+    if: github.repository == 'zayfod/pycozmo'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v5
