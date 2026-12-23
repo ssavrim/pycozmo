@@ -10,6 +10,23 @@ import pycozmo
 from pycozmo import audio, protocol_encoder
 
 
+def test_pcm_encoding_is_a_byte_for_all_16_bit_samples():
+    for start in range(-32768, 32768, 744):
+        samples = list(range(start, min(start + 744, 32768)))
+        encoded = audio.bytes_to_cozmo(struct.pack(f'<{len(samples)}h', *samples), 1, 1)
+        assert len(encoded) == 744
+        assert list(encoded[:len(samples)]) == [audio.encode_sample(s) for s in samples]
+    # Silence is code 0 and positive/negative magnitudes are symmetric
+    # (no bias, no +1).
+    assert audio.encode_sample(-32768) == 0xFF
+    assert audio.encode_sample(32767) == 0x7F
+    assert audio.encode_sample(0) == 0x00
+    assert audio.encode_sample(-1) == 0x00
+    assert audio.encode_sample(1000) == 0x2F
+    assert audio.encode_sample(-10000) == 0xE3
+    assert audio.encode_sample(10000) == 0x63
+
+
 def test_wait_for_robot_requires_completed_initialization():
     client = pycozmo.Client()
     client.robot_fw_sig = {'version': 2381}
@@ -51,3 +68,49 @@ def test_manual_initialization_waits_for_robot_found():
         client.wait_for_robot(timeout=0)
     client._robot_found.set()
     client.wait_for_robot(timeout=0)
+
+
+def _wem(format_tag, channels, rate, data, fmt_extra=b""):
+    """ WEM file; IMA ADPCM blocks are 0x24 bytes per channel. """
+    fmt = struct.pack('<HHIIHHHH', format_tag, channels, rate, 0, 0x24 * channels, 4, 2, 0) + fmt_extra
+    body = b'WAVE' + b'fmt ' + struct.pack('<I', len(fmt)) + fmt + b'data' + struct.pack('<I', len(data)) + data
+    return b'RIFF' + struct.pack('<I', len(body)) + body
+
+
+def _ima_blocks(levels):
+    """ IMA ADPCM blocks of constant levels (code 0 at step index 0 adds nothing). """
+    return b''.join(struct.pack('<hbB', level, 0, 0) + bytes(32) for level in levels)
+
+
+def test_load_wem_mixes_channels_and_resamples(tmp_path):
+    path = tmp_path / 'voice.wem'
+    # Stereo blocks alternate between the channels: 0.5 s at 44,100 Hz.
+    blocks = 345
+    path.write_bytes(_wem(0x0002, 2, 44100, _ima_blocks([1000, 3000] * blocks)))
+    packets = audio.load_wem(str(path))
+    count = (blocks * 64 * audio.SAMPLE_RATE + 44099) // 44100
+    assert len(packets) == (count + audio.SAMPLES_PER_FRAME - 1) // audio.SAMPLES_PER_FRAME
+    assert packets[0].samples[100] == audio.encode_sample(2000)
+
+
+def test_load_wem_rejects_data_that_cannot_be_decoded(tmp_path):
+    path = tmp_path / 'voice.wem'
+    path.write_bytes(b'RIFF\x04\0\0\0WAVX')
+    with pytest.raises(ValueError, match='decoding failed'):
+        audio.load_wem(str(path))
+
+
+def test_load_wem_names_the_codebooks_download(tmp_path, monkeypatch):
+    from pycozmo.audiokinetic import exception
+    monkeypatch.setenv('PYCOZMO_DIR', str(tmp_path))
+    path = tmp_path / 'voice.wem'
+    path.write_bytes(_wem(0xffff, 1, 22050, bytes(64), fmt_extra=bytes(0x42 - 16)))
+    with pytest.raises(exception.AudioKineticIOError, match='pycozmo_resources download'):
+        audio.load_wem(str(path))
+
+
+def test_load_wem_rejects_audio_over_duration_limit(tmp_path):
+    path = tmp_path / 'voice.wem'
+    path.write_bytes(_wem(0x0002, 1, 22050, _ima_blocks([0] * 200)))
+    with pytest.raises(ValueError, match='duration'):
+        audio.load_wem(str(path), max_seconds=0.5)

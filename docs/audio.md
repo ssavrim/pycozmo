@@ -42,9 +42,13 @@ audio packet headers are packed, and the codebooks are not in the files. Cozmo's
 `pycozmo.audiokinetic.vorbis` rebuilds a standard Ogg Vorbis stream, following ww2ogg, and decodes it with libsndfile.
 
 `pycozmo_resources download` downloads the codebooks from ww2ogg's repository, pinned to a commit and checked by
-hash. Without them, WWise Vorbis sounds can't be decoded.
+hash, to `$PYCOZMO_DIR/wwise/`, next to the prepared resources. Without them, WWise Vorbis sounds can't be decoded.
 
-`pycozmo.audiokinetic.wem` decodes both formats.
+`pycozmo.audiokinetic.wem` decodes both formats. `audio.decode_wem()` and `audio.load_wem()`, `Client.play_wem()`
+and the sound of original animations (`AnimationLibrary.enable_audio()`) use it; no external decoder is needed.
+On the 2,214 WEM files of the application 3.4.0, it gives the same samples as vgmstream within 1 LSB (vgmstream
+rounds where PyCozmo truncates). vgmstream's command line repeats the 42 files that have a loop region (twice, then a
+10 s fade); PyCozmo decodes each file once, and the animation sound renderer repeats the loop region itself.
 
 ### From events to sound files
 
@@ -60,6 +64,10 @@ which are not modelled: callers pick at random. 357 of the 380 events used by th
 `pycozmo.anim_audio.AnimAudioMixer` picks events and alternatives at random, decodes the sounds, resamples them to
 22,320 Hz and mixes them at their trigger times. Each 744-sample block of the result belongs to one animation frame.
 No external decoder is needed, but most sounds need the downloaded WWise Vorbis codebooks.
+
+In this fork, `Client` uses `pycozmo.wwise_audio.AnimAudioRenderer` instead, which also models the container settings
+(see `docs/specs/animation-audio.md`), and falls back to `AnimAudioMixer` if it cannot load the
+soundbanks.
 
 ## Playback
 
