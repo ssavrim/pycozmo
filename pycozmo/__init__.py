@@ -60,3 +60,6 @@ __all__ = [
 if sys.version_info < (3, 11, 0):
     sys.exit("ERROR: PyCozmo requires Python 3.11.0 or newer.")
 del sys
+
+# Fork: the modules that the fork adds, in pycozmo/fork_modules.py.
+from . import fork_modules  # noqa: E402
