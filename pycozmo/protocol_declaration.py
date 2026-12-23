@@ -677,3 +677,7 @@ PROTOCOL = Protocol(
     ]
 
 )
+
+# Fork: the declarations of the fork, in pycozmo/protocol_declaration_fork.py.
+from .protocol_declaration_fork import extend as _extend_for_fork  # noqa: E402
+_extend_for_fork(PROTOCOL)
