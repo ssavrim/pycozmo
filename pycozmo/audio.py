@@ -27,6 +27,8 @@ __all__ = [
     "encode_pcm",
     "synthesize_speech",
     "encode_sample",
+    "u_law_decoding",
+    "cozmo_to_pcm",
 ]
 
 
@@ -145,6 +147,32 @@ def encode_sample(sample: int) -> int:
     mantissa = (magnitude >> max(0, exponent - 1)) & 0x0f
     sign = 0x80 if sample < 0 and magnitude else 0
     return sign | (exponent << 4) | mantissa
+
+
+def u_law_decoding(code: int) -> int:
+    """ Decode one byte of robot audio to a 16-bit PCM sample.
+
+    Inverse of :func:`encode_sample`: the sample is reconstructed at the middle of the
+    magnitude interval that the code covers, so encoding the result gives the code back
+    (except for 0x80, a negative zero that encode_sample() never produces).
+    """
+    if not 0 <= code <= 0xff:
+        raise ValueError("Audio code must be a byte")
+    segment = (code >> 4) & 0x07
+    mantissa = code & 0x0f
+    if segment == 0:
+        magnitude = (mantissa << 4) + 8
+    else:
+        magnitude = ((0x10 | mantissa) << (segment + 3)) + (1 << (segment + 2))
+    return -magnitude if code & 0x80 else magnitude
+
+
+_U_LAW_DECODING_TABLE = np.array([u_law_decoding(code) for code in range(256)], dtype=np.int16)
+
+
+def cozmo_to_pcm(samples: bytes) -> np.ndarray:
+    """ Decode robot audio bytes (e.g. ``OutputAudio.samples``) to 16-bit PCM samples. """
+    return _U_LAW_DECODING_TABLE[np.frombuffer(bytes(samples), dtype=np.uint8)]
 
 
 def decode_wem(data: bytes) -> tuple[np.ndarray, int]:
