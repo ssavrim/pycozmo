@@ -20,7 +20,7 @@ from .pounce_on_motion import BehaviorPounceOnMotion
 from .react_to_cliff import BehaviorReactToCliff
 from .react_to_on_charger import BehaviorReactToOnCharger
 from .react_to_pickup import BehaviorReactToPickup
-from .reaction_trigger import ReactionTrigger
+from .reaction_trigger import ReactionTrigger, load_reaction_triggers
 
 
 __all__ = [
@@ -64,19 +64,10 @@ def load_behaviors(resource_dir: str, cli: client.Client) -> dict[str, Behavior]
 
 
 def load_reaction_trigger_behavior_map(resource_dir: str) -> dict[str, ReactionTrigger]:
-    """ Load the behaviors that react to reaction triggers, by reaction trigger name. """
+    """
+    Load the behaviors that react to reaction triggers, by reaction trigger name.
 
-    start_time = time.perf_counter()
-
-    reaction_trigger_behavior_map = {}
-    filename = os.path.join(resource_dir, 'cozmo_resources', 'config',
-                            'engine', 'behaviorSystem', 'reactionTrigger_behavior_map.json')
-
-    json_data = load_json_file(filename)
-    for trigger in json_data['reactionTriggerBehaviorMap']:
-        reaction_trigger_behavior_map[trigger['reactionTrigger']] = ReactionTrigger.from_json(trigger)
-
-    logger.debug("Loaded {} entry reaction trigger behavior map in {:.02f} s.".format(
-        len(reaction_trigger_behavior_map), time.perf_counter() - start_time))
-
-    return reaction_trigger_behavior_map
+    Triggers with several entries (Frustration) only keep the last one. Use load_reaction_triggers and
+    select_reaction_trigger to take them all into account.
+    """
+    return {trigger.name: trigger for trigger in load_reaction_triggers(resource_dir)}

@@ -48,7 +48,9 @@ class TestPounceOnMotion:
     def test_pounce_miss(self) -> None:
         self.run_with_motion(motion_at(160, 200))
         assert self.cli.anims == ["PounceInitial", "PouncePounce", "PounceFail", "PounceGetOut"]
+        # Backs up at 50 mm/s, then stops.
         assert self.cli.drives == [-50.0]
+        assert self.cli.stops >= 1
 
     def test_pounce_catch(self) -> None:
         # The lift stays up, on a finger.
@@ -73,3 +75,23 @@ class TestPounceOnMotion:
         self.run_with_motion(motion_at(160, 30))
         assert "PouncePounce" not in self.cli.anims
         assert self.cli.turns == []
+
+    def test_does_not_drive_in_an_unsafe_state(self) -> None:
+        self.cli.motion_error = "The robot detects a cliff."
+        self.run_with_motion(motion_at(160, 200))
+        assert "PouncePounce" in self.cli.anims
+        assert self.cli.drives == []
+
+    def test_deactivate_interrupts_a_drive(self) -> None:
+        self.behavior.back_up_distance = -5000.0
+        self.behavior.activate()
+        time.sleep(0.4)
+        self.behavior.dispatch(event.EvtMotionDetected, self.cli, motion_at(160, 200))
+        deadline = time.monotonic() + 5.0
+        while not self.cli.drives and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert self.cli.drives
+        start = time.monotonic()
+        self.behavior.deactivate()
+        assert time.monotonic() - start < 1.0
+        assert self.cli.stops >= 1
