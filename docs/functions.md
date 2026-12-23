@@ -173,8 +173,9 @@ Lift
 The head motor can be controlled directly, using the `DriveLift` and `SetLiftHeight` messages. `SetLiftHeight` is always
 followed by an `AcknowledgeAction` message before the lift start moving.
 
-The actual lift angle, in radians, can be read through the `lift_angle_rad` field of the `RobotState` message. The
-`lift_inpos` flag of the `status` field indicates whether the lift is in position or in motion.
+The actual lift position can be read through the `lift_angle_rad` field of the `RobotState` message. It is the angle of
+the lift arm in radians (`Client.lift_position` converts it to a height). The `lift_inpos` flag
+of the `status` field indicates whether the lift is in position or in motion.
 
 The motor can be stopped using the `StopAllMotors` message.
 
@@ -213,6 +214,14 @@ Speaker
 
 The `OutputAudio` message transmits 744 mono samples at a time, at 22,320 samples per second (30 packets per second).
 The samples are 8-bit, with a custom encoding similar to u-law. See [audio encoding and playback](audio.md).
+
+The robot buffers frames sent ahead of playback and plays them on its own clock. Sending each frame just in time makes
+any network delay longer than one frame audible as a gap; `AnimationController` keeps a lead of 7 frames, measured
+with `AnimationState.num_audio_frames_played`. The buffer holds about ten frames of sound: beyond, the robot discards
+them (the counter of frames played then advances several times faster than 30 per second). The controller therefore
+also keeps the bytes sent but not yet reported as played (`AnimationState.num_anim_bytes_played`) under 6000: a frame
+takes the ID and the payload of each of its packets. Discarded bytes are never counted as played, so a frame held
+while the robot plays nothing for half a second is sent anyway.
 
 Speaker volume can be adjusted with the `SetRobotVolume` message.
  
@@ -423,7 +432,16 @@ also enables `AnimationState` messages.
 Animations are controlled with the `StartAnimation`, `EndAnimation`, and `AbortAnimation` messages.
 
 Keyframes are transferred with the `AnimHead`, `AnimLift`, `AnimBody`, `AnimBackpackLights`, `RecordHeading`,
-`TurnToRecordedHeading`, and `OutputAudio` messages.
+`TurnToRecordedHeading`, `AnimEvent`, and `OutputAudio` messages.
 See [animation execution](animations.md) for how the robot executes them.
+
+- `AnimHead` and `AnimLift` carry a 16-bit duration in milliseconds. Angle and height variability of original
+  keyframes is drawn on the host before sending.
+- `AnimBody` carries a speed and a turning radius: `0x7fff` drives straight, `0` turns in place (speed in
+  degrees per second), any other value drives an arc. The robot computes the wheel speeds. A body motion ends with
+  `AnimBody(speed=0, radius_mm=0x7fff)`.
+- `AnimEvent` marks a moment of the animation. When the robot plays it, it sends back `AnimationEvent` with its
+  timestamp and the animation ID given in `StartAnimation`. `Client` dispatches `EvtAnimationEvent` for the
+  current animation.
    
 See `examples/anim.py` for example usage.

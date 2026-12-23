@@ -13,6 +13,19 @@ This project is a tool for exploring the hardware and software of the Digital Dr
 It is unstable and heavily under development.
 
 
+Installation and development
+----------------------------
+
+Python 3.11 or newer is required. To work on the library, install it with the development
+dependencies (pip 25.1 or newer) and run the checks:
+
+```bash
+python -m pip install -e . --group dev
+ruff check
+mypy
+pytest
+```
+
 Usage
 -----
 
@@ -53,6 +66,10 @@ Documentation
 Robot Support
 -------------
 
+A checked item means that an API or protocol implementation exists; it does not
+mean that every robot, firmware version or peripheral has been tested. See the
+[implementation audit](docs/robot_support_audit.md) for evidence and priorities.
+
 Sensors:
 - [x] Camera
 - [x] Cliff sensor
@@ -68,13 +85,13 @@ Actuators:
 - [x] Head motor
 - [x] Lift motor
 - [x] OLED display
-- [x] Speaker
+- [x] Speaker (8-bit audio, 744 samples per frame at 30 frames/s; playback verified on a robot)
 - [x] Backpack LEDs
 - [x] IR LED
 - [x] Cube LEDs
 - [x] Platform LEDs (when available)
 
-On-board functions (see [docs/functions.md](docs/functions.md) for details:
+On-board functions (see [docs/functions.md](docs/functions.md) for details):
 - [x] Wi-Fi AP
 - [x] Cube and charging platform radio
 - [x] Localization
@@ -82,22 +99,22 @@ On-board functions (see [docs/functions.md](docs/functions.md) for details:
 - [x] NV RAM storage
 - [x] Over-the-air (OTA) firmware updates
 
-Off-board functions (see [docs/offboard_functions.md](docs/offboard_functions.md) for details:
+Off-board functions (see [docs/offboard_functions.md](docs/offboard_functions.md) for details):
 - [x] Procedural face generation
-- [x] Cozmo animations from FlatBuffers .bin files
+- [x] Cozmo animations from FlatBuffers .bin files (frame timing verified on a robot; some tracks are not played)
 - [x] Animation sound
-- [ ] Personality engine - work in progress
-- [ ] Cozmo behaviors - work in progress
+- [ ] Personality engine - partial, work in progress
+- [ ] Cozmo behaviors - partial, work in progress
 - [x] Motion detection
-- [ ] Object (cube and platform) detection
+- [ ] Visual object detection (cubes and charging platform; Bluetooth discovery is available)
 - [ ] Cube marker recognition
-- [ ] Face detection
-- [ ] Face recognition
+- [x] Basic face detection (OpenCV Haar cascade; OpenCV)
+- [x] Basic local face recognition (OpenCV LBPH; OpenCV)
 - [ ] Facial expression estimation
 - [ ] Pet detection
 - [x] Camera calibration
 - [ ] Navigation map building
-- [ ] Text-to-speech
+- [x] Text-to-speech via an independently installed eSpeak NG (not the original Cozmo voice)
 - [ ] Songs
 
 Extra off-board functions:
@@ -108,7 +125,7 @@ Extra off-board functions:
 - [ ] Drivable area estimation
 - [ ] Voice commands
 
-If you have ideas for other functionality [share them via GitHub](https://github.com/zayfod/pycozmo/issues).
+If you have ideas for other functionality [share them via GitHub](https://github.com/ssavrim/pycozmo/issues).
 
 
 Tools
@@ -123,11 +140,19 @@ The tools are installed as commands with PyCozmo.
     [pypcap](https://github.com/pynetwork/pypcap).
 - [pycozmo_replay](pycozmo/tools/replay.py) - a basic command-line application that can replay .pcap files back to
     Cozmo.
+- [pycozmo_tts_dataset](pycozmo/tools/tts_dataset.py) - builds a speech dataset of Cozmo's voice from captures of
+    the Cozmo app talking to the robot (see [docs/tts_dataset.md](docs/tts_dataset.md)).
 - [pycozmo_anim](pycozmo/tools/anim.py) - a tool for examining and manipulating animation files.
 - [pycozmo_render](pycozmo/tools/render.py) - renders animations to MP4 or GIF without a robot (needs ffmpeg).
 - [pycozmo_update](pycozmo/tools/update.py) - a tool for over-the-air (OTA) updates of Cozmo's firmware.
+- [pycozmo_mcp](pycozmo/tools/mcp.py) - an [MCP](https://modelcontextprotocol.io/) server that lets an AI assistant
+    look through Cozmo's camera, move it in short bounded steps, light it and make it talk
+    ([specification](docs/specs/mcp-server.md); `pip install pycozmo[mcp]`).
 - [protocol_generator](pycozmo/tools/protocol_generator.py) - a development tool for generating Cozmo protocol encoder
     code, run with `python -m pycozmo.tools.protocol_generator`. It is not installed as a command.
+- [validate](pycozmo/tools/validate.py) and [markers_eval](pycozmo/tools/markers_eval.py) - development tools that
+    check animation playback on a robot and measure marker recognition, run with `python -m pycozmo.tools.validate`
+    and `python -m pycozmo.tools.markers_eval`.
 
 **Note**: PyCozmo and its protocol generator in particular could be used as a base for creating a Cozmo protocol
 encoder code generator for languages other than Python (C/C++, Java, etc.).
@@ -218,62 +243,41 @@ the low-level UDP communication with Cozmo.
 ```
 
 
+
 Requirements
 ------------
 
-- [Python](https://www.python.org/downloads/) 3.11 or newer
-- [Pillow](https://github.com/python-pillow/Pillow) 9.1 or newer - Python image library
-- [FlatBuffers](https://github.com/google/flatbuffers) 2.0 or newer - serialization library
-- [dpkt](https://github.com/kbandla/dpkt) - TCP/IP packet parsing library
-- [OpenCV](https://opencv.org/) 4.0.0 or newer - computer vision library
-
+- Python 3.11 or newer.
+- Pillow, NumPy, FlatBuffers, dpkt and OpenCV with its contrib modules
+  (`opencv-contrib-python-headless`, installed automatically).
 
 Installation
 ------------
 
-Using pip:
+Clone this fork and install it into a virtual environment:
 
-```
-pip install pycozmo
-
-pycozmo_resources download
-```
-
-From source:
-
-```
-git clone https://github.com/zayfod/pycozmo.git
+```bash
+git clone https://github.com/ssavrim/pycozmo.git
 cd pycozmo
-pip install .
-
-pycozmo_resources download
+python -m venv .venv
+# Activate .venv for your platform, then:
+python -m pip install .
 ```
 
-From source, for development (requires pip 25.1 or newer):
+For development, see [CONTRIBUTING.md](CONTRIBUTING.md).
+The PyPI package named `pycozmo` may be an older upstream release and does not
+necessarily include this fork's changes.
 
-```
-git clone git@github.com:zayfod/pycozmo.git
-cd pycozmo
-pip install -e . --group dev
+Original animations and sounds are not distributed with the library. See the
+resource and animation documentation before loading your own extracted files.
 
-pycozmo_resources download
-```
 
-Running the tests and linters:
-
-```
-ruff check
-mypy
-pytest
-```
-
- 
 Support
 -------
 
 Bug reports and changes should be sent via GitHub:
 
-[https://github.com/zayfod/pycozmo](https://github.com/zayfod/pycozmo)
+[https://github.com/ssavrim/pycozmo](https://github.com/ssavrim/pycozmo)
 
 Vector & Friends Discord server, channel #development-cozmo:
 
@@ -285,3 +289,92 @@ Disclaimer
 
 This project is not affiliated with [Digital Dream Labs](https://www.digitaldreamlabs.com/) or
 [Anki](https://anki.com/).
+
+Original resources and cube connections
+---------------------------------------
+
+PyCozmo does not include Cozmo's proprietary resources. Prepare them from your
+own copy of the Cozmo Android application 3.4.0 (an XAPK, or the APK with
+`main.1204.com.anki.cozmo.obb`, or the OBB alone):
+
+```bash
+pycozmo_resources prepare cozmo-3.4.0.xapk      # or: prepare app.apk --obb main.1204.com.anki.cozmo.obb
+pycozmo_resources verify
+```
+
+The files are not downloaded by PyCozmo. If you do not have them, `docs/specs/resources.md` explains how to get them
+without a phone, for example from an Android emulator on your computer. The APK is needed for the recognition of
+the markers (`pycozmo.markers`); an OBB alone is enough for the other resources.
+
+Resources go to `~/.pycozmo/assets` (or `$PYCOZMO_DIR/assets`, or `--dest`), with
+a `resources-manifest.json` that records the version, the checksums of the
+package and of the extracted files. The tool checks the version and Anki's
+signing certificate; it does not extract the TTS voices nor the robot firmware
+(`--include-firmware` to get the firmware). From Python, use
+`pycozmo.resources.prepare()`.
+
+If you have extracted animation files otherwise, load their directory explicitly
+with `cli.load_anims(path)` and inspect `cli.anim_names`. `cli.play_anim(name)` may move the robot. To restrict a
+clip to face and head tracks, use:
+
+```python
+from pycozmo import anim_encoder
+
+cli.play_anim(name, allowed_types=(anim_encoder.AnimProceduralFace,
+                                   anim_encoder.AnimHeadAngle))
+```
+
+WWise `.wem` audio can be played with `cli.play_wem(path)`. PyCozmo decodes it itself; WWise Vorbis needs the
+codebooks that `pycozmo_resources download` fetches. The default decoded duration limit is 60 seconds.
+`cli.play_anim(name)` plays original animations with their sound, using the volumes, loops and other settings of the
+sound banks; set `cli.anim_audio_mixer = None` to mute them. To play clips of the animation library with sound, use:
+
+```python
+from pycozmo import anim_library
+
+lib = anim_library.AnimationLibrary.load()
+lib.enable_audio()
+cli.play_anim_ppclip(lib.preprocess(lib.choose("CodeLabHappy")))
+```
+`cli.set_volume(level)` accepts an integer from 0 to 65535.
+
+For text-to-speech, install [eSpeak NG](https://github.com/espeak-ng/espeak-ng)
+separately and use `cli.say_text("Bonjour Cozmo", voice="fr")`. Audio is
+synthesized on the computer and queued for playback on the robot. It is a
+substitute voice, not the original Cozmo voice. eSpeak NG is a separate project
+licensed under GPL-3.0-or-later; neither its executable nor voice data is bundled
+with PyCozmo. See [examples/say_text.py](examples/say_text.py).
+
+For cubes, `cli.available_objects` lists discovered factory IDs. Use
+`cli.set_object_connection(factory_id)` to request a connection and wait for
+`ObjectConnectionState` before addressing its reported `object_id`. Register
+handlers before requesting a connection; events may arrive quickly. Some robots
+reuse an object slot when another cube connects. Use
+`cli.set_cube_lights(object_id, states)` for four LED states and
+`cli.set_object_accel_stream(object_id)` to request accelerometer packets. See
+[examples/cube_lights.py](examples/cube_lights.py) for an example.
+
+The `pycozmo.companion` module provides a deterministic policy for observations
+such as faces, cube taps and low battery. It returns suggested actions and never
+commands motors. Applications must provide fresh observations, implement each
+action, stop on `halt`, and enforce movement safety themselves; this is a policy
+building block, not a complete autonomous controller.
+
+`Brain` and its freeplay use built-in animation behaviors without wheel tracks.
+They request stops on reported cliff, pickup and fall events, and expire behaviors
+after 20 seconds while the heartbeat runs. See the [Brain safety policy](docs/specs/reaction-triggers.md#brain-safety-policy)
+for the contract and limits. These changes have offline tests only; they do not
+establish safe autonomous operation on a table or guarantee stop delivery.
+
+For local face and motion detection and face recognition, OpenCV with its contrib
+modules (`opencv-contrib-python-headless`) is a dependency of the package.
+`pycozmo.face_vision.FaceVision(callback, face_dir=...)` accepts PIL camera frames via
+`submit`; the callback receives face rectangles, image dimensions, a monotonic
+timestamp, a recognized name or `None`, and a motion score. Call `close()` when
+finished. Recognition requires explicit `enroll(name)` with a recently detected
+face. Samples are saved locally to `face_dir`, or by default under
+`~/.local/share/pycozmo/faces`. `registry.clear()` removes managed samples and
+preserves unrelated files in that directory.
+Face and motion detection do not by themselves control the robot. See
+[examples/face_detection.py](examples/face_detection.py) for connecting the
+vision worker to camera events.

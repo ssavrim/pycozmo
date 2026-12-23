@@ -13,12 +13,15 @@ pycozmo package
     pycozmo.audiokinetic.vorbis
     pycozmo.audiokinetic.wem
     pycozmo.behavior.base
+    pycozmo.behavior.config
     pycozmo.behavior.drive_off_charger
     pycozmo.behavior.loader
     pycozmo.behavior.play_anim
     pycozmo.behavior.play_arbitrary_anim
     pycozmo.behavior.pounce_on_motion
     pycozmo.behavior.react_to_cliff
+    pycozmo.behavior.react_to_on_charger
+    pycozmo.behavior.react_to_pickup
     pycozmo.behavior.reaction_trigger
     pycozmo.expressions.expressions
     pycozmo.activity
@@ -31,11 +34,14 @@ pycozmo package
     pycozmo.brain
     pycozmo.camera
     pycozmo.client
+    pycozmo.companion
     pycozmo.conn
     pycozmo.emotions
     pycozmo.event
     pycozmo.exception
     pycozmo.filter
+    pycozmo.face_registry
+    pycozmo.face_vision
     pycozmo.frame
     pycozmo.image_encoder
     pycozmo.json_loader
@@ -53,6 +59,8 @@ pycozmo package
     pycozmo.robot
     pycozmo.robot_debug
     pycozmo.run
+    pycozmo.speech_capture
     pycozmo.util
     pycozmo.vision
+    pycozmo.wwise_audio
     pycozmo.window
