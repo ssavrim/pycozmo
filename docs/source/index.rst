@@ -25,6 +25,7 @@ PyCozmo
    :caption: API Reference
 
    api.rst
+   fork.rst
 
 
 Indices and tables
