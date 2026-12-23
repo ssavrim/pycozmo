@@ -20,4 +20,31 @@ __pycache__/
 
 /examples/*.png
 
+# Never commit what follows: see "Robot behavior and data" in AGENTS-fork.md.
+
+# Network captures.
+*.pcap
+*.pcapng
+
+# Original application packages, firmware and extracted resources.
+*.apk
+*.xapk
+*.obb
+*.safe
+*.bnk
+*.wem
+cozmo_resources/
+AudioAssets/
+AudioAssets.zip
+
+# Face samples.
+/faces/
+
+# Credentials.
+.env
+.env.*
+
+# Default report of pycozmo.tools.validate.
+/robot-validation-report.json
+
 /.vscode/
