@@ -28,8 +28,13 @@ class TestAnimationWire:
             anim_encoder.AnimHeadAngle(duration_ms=1000, angle_deg=-20, variability_deg=4),
             anim_encoder.AnimLiftHeight(duration_ms=1500, height_mm=60, variability_mm=7),
         ])
-        pkts = PreprocessedClip.from_anim_clip(clip).keyframes[0]
-        assert [pkt.to_bytes() for pkt in pkts] == [b"\xe8\x03\xec", b"\xdc\x05\x3c"]
+        head, lift = PreprocessedClip.from_anim_clip(clip).keyframes[0]
+        # PyCozmo draws the variability on the host, like the original application: only the angle and the height
+        # vary.
+        assert isinstance(head, protocol_encoder.AnimHead) and isinstance(lift, protocol_encoder.AnimLift)
+        assert [head.to_bytes()[:2], lift.to_bytes()[:2]] == [b"\xe8\x03", b"\xdc\x05"]
+        assert abs(head.angle_deg + 20) <= 4
+        assert abs(lift.height_mm - 60) <= 7
 
     def test_turn_to_recorded_heading_sends_parameters(self) -> None:
         keyframe = anim_encoder.AnimTurnToRecordedHeading(
@@ -118,6 +123,41 @@ class TestPlayAnimAudio:
         frames = self.play(clip, 20)
         assert len(frames) == 22
         assert isinstance(frames[-1][2][0], protocol_encoder.EndAnimation)
+
+
+    def test_sound_keeps_its_offset_to_a_late_first_keyframe(self) -> None:
+        clip = anim_encoder.AnimClip("audio", [
+            anim_encoder.AnimHeadAngle(trigger_time_ms=100, duration_ms=33, angle_deg=10),
+        ])
+        frames = self.play(clip, 6)
+        assert [i - 1 for i, (_, _, pkts) in enumerate(frames)
+                if any(isinstance(pkt, protocol_encoder.AnimHead) for pkt in pkts or ())] == [3]
+
+
+class TestPlayAnimSound:
+
+    class Mixer:
+        """ Plays 2 frames of sound with any clip. """
+
+        def mix(self, clip: anim_encoder.AnimClip, seed: int | None = None) -> np.ndarray:
+            return np.full(2 * audio.SAMPLES_PER_FRAME, 1000, dtype=np.int16)
+
+    def sounds(self, mixer: Any, allowed_types: Any = None) -> int:
+        """ Number of frames with sound that play_anim() sends. """
+        cli = pycozmo.Client()
+        cli.anim_controller = FakeAnimationController()  # type: ignore[assignment]
+        cli.anim_audio_mixer = mixer
+        cli._clip_metadata = {"clip": None}  # type: ignore[dict-item]
+        cli._clips = {"clip": anim_encoder.AnimClip("clip", [
+            anim_encoder.AnimHeadAngle(trigger_time_ms=0, duration_ms=33, angle_deg=10)])}
+        cli.play_anim("clip", allowed_types=allowed_types)
+        return sum(pkt is not None for pkt, _, _ in cli.anim_controller.frames)  # type: ignore[attr-defined]
+
+    def test_plays_sound_unless_disabled_or_filtered_out(self) -> None:
+        assert self.sounds(self.Mixer()) == 2
+        assert self.sounds(None) == 0
+        assert self.sounds(self.Mixer(), (anim_encoder.AnimHeadAngle, )) == 0
+        assert self.sounds(self.Mixer(), (anim_encoder.AnimHeadAngle, anim_encoder.AnimRobotAudio)) == 2
 
 
 class TestInitAnimController:

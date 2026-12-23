@@ -124,7 +124,9 @@ class Client(event.Dispatcher):
         self._clips: dict[str, anim_encoder.AnimClip] = {}
         self._ppclips: dict[str, anim.PreprocessedClip] = {}
         self._next_anim_id = 1
+        self._current_anim_id: int | None = None
         self.animation_groups: dict[str, anim.AnimationGroup] = {}
+        self._anim_cooldowns: dict[str, float] = {}   # clip name -> end of cooldown (time.monotonic)
         # Mixes animation sound. Created by load_anims(), if Cozmo's sound resources are available. Set it to None to
         # play animations without sound.
         self.anim_audio_mixer: anim_audio.AnimAudioMixer | wwise_audio.AnimAudioRenderer | None = None
@@ -141,6 +143,7 @@ class Client(event.Dispatcher):
         self.add_handler(protocol_encoder.ObjectAvailable, self._on_object_available)
         self.add_handler(protocol_encoder.ObjectConnectionState, self._on_object_connection_state)
         self.add_handler(protocol_encoder.DebugData, self._on_debug_data)
+        self.add_handler(protocol_encoder.AnimationEvent, self._on_animation_event)
         self.add_handler(protocol_encoder.NvStorageOpResult, self._on_nv_storage_op_result)
         self.add_handler(protocol_encoder.MotorAutoEnabled, self._on_motor_auto_enabled)
         self.add_handler(event.EvtRobotPickedUpChange, self._on_robot_picked_up)
@@ -397,6 +400,14 @@ class Client(event.Dispatcher):
         self.enabled_anim_tracks = pkt.enabled_anim_tracks
         self.tag = pkt.tag
         self.client_drop_count = pkt.client_drop_count
+
+    def _on_animation_event(self, cli: Any, pkt: protocol_encoder.AnimationEvent) -> None:
+        del cli
+        # Ignore events of an animation other than the current one.
+        if self._current_anim_id is not None and pkt.anim_id != self._current_anim_id:
+            logger.debug("Ignoring %s of animation %d.", pkt.event_id.name, pkt.anim_id)
+            return
+        self.dispatch(event.EvtAnimationEvent, self, pkt.event_id, pkt.timestamp)
 
     def _on_object_available(self, cli: Any, pkt: protocol_encoder.ObjectAvailable) -> None:
         del cli
@@ -703,21 +714,24 @@ class Client(event.Dispatcher):
         pkt = protocol_encoder.EndAnimation()
         self.anim_controller.play_anim_frame(None, None, (pkt, ))
 
-    def play_anim(self, name: str) -> None:
-        """ Play an animation by name. Requires load_anims(). """
+    def play_anim(self, name: str, *, allowed_types: Any = None) -> None:
+        """Play an original clip, optionally filtering to specified keyframe types."""
         if not self._clip_metadata:
             raise ValueError("Animations not loaded.")
         elif name not in self._clip_metadata:
             raise ValueError("Unknown clip name.")
 
-        if name not in self._ppclips:
-            if name not in self._clips:
-                self._load_clips(self._clip_metadata[name].fspec)
-            clip = self._clips[name]
-            self._ppclips[name] = anim.PreprocessedClip.from_anim_clip(clip)
-
-        ppclip = self._ppclips[name]
-        self.play_anim_ppclip(ppclip, self._mix_anim_audio(self._clips[name]))
+        if name not in self._clips:
+            self._load_clips(self._clip_metadata[name].fspec)
+        if allowed_types is not None:
+            ppclip = anim.PreprocessedClip.from_anim_clip(self._clips[name], allowed_types=allowed_types)
+        else:
+            if name not in self._ppclips:
+                self._ppclips[name] = anim.PreprocessedClip.from_anim_clip(self._clips[name])
+            ppclip = self._ppclips[name]
+        # As for the other tracks, the sound only plays when it is not filtered out.
+        with_audio = allowed_types is None or anim_encoder.AnimRobotAudio in tuple(allowed_types)
+        self.play_anim_ppclip(ppclip, self._mix_anim_audio(self._clips[name]) if with_audio else None)
 
     @staticmethod
     def _get_audio_pkt(audio_pkts: list[protocol_encoder.OutputAudio],
@@ -735,16 +749,25 @@ class Client(event.Dispatcher):
         """ Cancel the animation that is playing. """
         self.anim_controller.cancel_anim()
 
-    def play_anim_group(self, anim_group_name: str) -> None:
-        """ Play a random member of an animation group. Requires load_anims(). """
+    def play_anim_group(self, anim_group_name: str, *, allowed_types: Any = None) -> str | None:
+        """
+        Play an animation of a group, optionally filtering to specified keyframe types.
+
+        Returns the name of the clip that plays, or None when the group is unknown or none of its clips can play now.
+        """
         logger_animation.info("Playing animation group {}".format(anim_group_name))
         animation_group = self.animation_groups.get(anim_group_name)
         if not animation_group:
             logger_animation.error("Failed to find animation group {}.".format(anim_group_name))
-            return
-        member = animation_group.choose_member()
+            return None
+        member = animation_group.choose_member(cooldowns=self._anim_cooldowns,
+                                               head_angle_rad=self.head_angle.radians)
+        if member is None:
+            logger_animation.error("No animation of group {} can be played.".format(anim_group_name))
+            return None
         logger_animation.info("Playing animation {}".format(member.name))
-        self.play_anim(member.name)
+        self.play_anim(member.name, allowed_types=allowed_types)
+        return str(member.name)
 
     def load_anims(self, anim_dir: str | None = None) -> None:
         """Load animation clips; optionally provide a directory of extracted assets.

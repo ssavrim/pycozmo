@@ -79,13 +79,14 @@ class TestClipRenderer:
         assert renderer.state_at(1000).head_angle_deg == pytest.approx(-20.0)
 
     def test_backpack_lights(self) -> None:
-        red = anim_encoder.AnimLight(red=255)
+        # The components of the lights of a clip are fractions of the full intensity.
+        red = anim_encoder.AnimLight(red=1.0, green=0.5)
         clip = anim_encoder.AnimClip("test", [
             anim_encoder.AnimBackpackLights(trigger_time_ms=100, duration_ms=200, middle=red),
         ])
         renderer = anim_renderer.ClipRenderer(clip)
         assert renderer.state_at(0).backpack[2] == (0, 0, 0)
-        assert renderer.state_at(200).backpack[2] == (255, 0, 0)
+        assert renderer.state_at(200).backpack[2] == (255, 128, 0)
         assert renderer.state_at(300).backpack[2] == (0, 0, 0)
 
     def test_to_display_interlaces(self) -> None:

@@ -27,6 +27,17 @@ def test_pcm_encoding_is_a_byte_for_all_16_bit_samples():
     assert audio.encode_sample(10000) == 0x63
 
 
+def test_backpack_light_components_of_a_clip_are_fractions():
+    import pycozmo
+    from pycozmo import anim, anim_encoder as ae, lights
+    light = ae.AnimLight.from_dict([1.0, 0.7, 0.0, 0.0])
+    assert light.to_dict() == [1.0, 0.7, 0.0, 0.0]
+    clip = ae.AnimClip("lights", [ae.AnimBackpackLights(duration_ms=33, middle=light)])
+    packet = anim.PreprocessedClip.from_anim_clip(clip).keyframes[0][0]
+    assert isinstance(packet, pycozmo.protocol_encoder.AnimBackpackLights)
+    assert list(packet.colors)[2] == lights.Color(rgb=(255, 178, 0)).to_int16()
+
+
 def test_wait_for_robot_requires_completed_initialization():
     client = pycozmo.Client()
     client.robot_fw_sig = {'version': 2381}
@@ -68,6 +79,31 @@ def test_manual_initialization_waits_for_robot_found():
         client.wait_for_robot(timeout=0)
     client._robot_found.set()
     client.wait_for_robot(timeout=0)
+
+
+def test_original_animation_tracks_can_be_filtered():
+    from pycozmo import anim, anim_encoder
+    clip = anim_encoder.AnimClip('test', [
+        anim_encoder.AnimHeadAngle(trigger_time_ms=10, angle_deg=5),
+        anim_encoder.AnimLiftHeight(trigger_time_ms=10, height_mm=10),
+    ])
+    filtered = anim.PreprocessedClip.from_anim_clip(clip, allowed_types=(anim_encoder.AnimHeadAngle,))
+    assert len(filtered.keyframes[10]) == 1
+    assert isinstance(filtered.keyframes[10][0], protocol_encoder.AnimHead)
+    both = anim.PreprocessedClip.from_anim_clip(clip)
+    assert len(both.keyframes[10]) == 2
+
+
+def test_custom_animation_directory_resets_cache():
+    client = pycozmo.Client()
+    client._ppclips['old'] = object()
+    client.animation_groups = {'old': object()}
+    with patch('pycozmo.client.anim_encoder.get_clip_metadata', return_value={'new': 1}) as loader:
+        client.load_anims('/custom/animations')
+    loader.assert_called_once_with('/custom/animations')
+    assert client.anim_names == {'new'}
+    assert client._ppclips == {}
+    assert client.animation_groups == {}
 
 
 def _wem(format_tag, channels, rate, data, fmt_extra=b""):

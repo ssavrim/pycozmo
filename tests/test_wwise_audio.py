@@ -361,6 +361,16 @@ def test_volume_probability_plugins_and_invalid_keyframes(audio_dir):
     assert any("source plugin 0x650002" in line for line in silent.log)
 
 
+def test_preprocessed_clip_includes_sound(audio_dir):
+    r = renderer(audio_dir)
+    clip = ae.AnimClip("c", [kf([4], t=0), ae.AnimHeadAngle(trigger_time_ms=0, duration_ms=300, angle_deg=5)])
+    frames = anim.PreprocessedClip.from_anim_clip(clip, audio=r).keyframes
+    assert any(isinstance(p, pe.OutputAudio) for ps in frames.values() for p in ps)
+    assert sum(isinstance(p, pe.OutputAudio) for p in frames[0]) == 1
+    without = anim.PreprocessedClip.from_anim_clip(clip, audio=r, allowed_types=(ae.AnimHeadAngle,)).keyframes
+    assert not any(isinstance(p, pe.OutputAudio) for ps in without.values() for p in ps)
+
+
 def test_mix_matches_render_and_is_repeatable(audio_dir):
     r = renderer(audio_dir)
     clip = ae.AnimClip("c", [kf([4], t=200)])
