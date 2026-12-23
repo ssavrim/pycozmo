@@ -26,6 +26,7 @@ from . import protocol_encoder
 from . import protocol_utils
 from . import lights
 from . import camera
+from . import sensors
 from . import motion_detector
 from . import vision
 from . import objects

@@ -4,7 +4,8 @@ Cozmo protocol client and high-level API.
 
 """
 
-from threading import Event
+from contextlib import nullcontext
+from threading import Event, Lock, RLock, Timer, current_thread
 from typing import TYPE_CHECKING, Any
 import json
 import math
@@ -32,11 +33,13 @@ from . import lights
 from . import image_encoder
 from . import anim
 from . import anim_encoder
+from . import sensors
 from . import anim_audio
 from . import wwise_audio
 from . import audio
 from . import anim_controller
 from . import robot_debug
+from . import edges
 from .audiokinetic import hierarchy
 from .audiokinetic import resolver
 
@@ -47,6 +50,39 @@ if TYPE_CHECKING:
 __all__ = [
     "Client",
 ]
+
+
+_STATE_MAX_AGE = 0.5
+# How long a movement that needs a fresh state waits for the next report, e.g. right after connecting.
+_STATE_WAIT_SECONDS = 1.0
+_MOTION_POLL_INTERVAL = 0.05
+_MAX_MOTION_SECONDS = 10.0
+_MAX_PATH_DISTANCE_MM = 300.0
+# A 300 mm line and a half turn take about 11.5 seconds at the path segment settings.
+_MAX_PATH_SECONDS = 20.0
+_MAX_WHEEL_ACCEL = robot.MAX_WHEEL_SPEED.mmps  # Allow reaching top speed in one second.
+_MAX_TURN_SPEED = 2.0 * robot.MAX_WHEEL_SPEED.mmps / robot.TRACK_WIDTH.mm
+_MAX_JOINT_RATE = 10.0  # Matches the default speed and acceleration of the position commands.
+_ANIMATION_ACTIONS = (
+    protocol_encoder.AnimHead, protocol_encoder.AnimLift, protocol_encoder.AnimBody,
+    protocol_encoder.RecordHeading, protocol_encoder.TurnToRecordedHeading,
+    protocol_encoder.AnimBackpackLights, protocol_encoder.AnimEvent,
+)
+
+
+def _finite(*values: float) -> None:
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("Motion values must be finite.")
+
+
+def _bounded_duration(duration: float, limit: float = _MAX_MOTION_SECONDS) -> float:
+    if not math.isfinite(duration) or duration < 0:
+        raise ValueError("Duration must be finite and non-negative.")
+    return min(duration, limit)
+
+
+def _limit_rate(value: float, limit: float) -> float:
+    return max(-limit, min(limit, value))
 
 
 class Client(event.Dispatcher):
@@ -93,7 +129,19 @@ class Client(event.Dispatcher):
         self.accel = util.Vector3(0.0, 0.0, 0.0)
         self.gyro = util.Vector3(0.0, 0.0, 0.0)
         self.robot_status = 0
+        self._state_lock = RLock()
+        self._state_received_at: float | None = None
+        self._state_current = False
+        self._state_event = Event()
+        self._table_memory = edges.TableMemory()
+        self._motor_lock = RLock()
+        self._wheels_driving = False
+        self._wheel_timer: Timer | None = None
+        self._path_lock = Lock()
+        self._path_cancelled = Event()
+        self._next_path_event_id = 1
         self.robot_orientation = robot.RobotOrientation.ON_THREADS
+        self.tap_detector = sensors.TapDetector()
         self.robot_picked_up = False
         self.robot_moving = False
         self.robot_on_charger = False
@@ -155,6 +203,7 @@ class Client(event.Dispatcher):
     def stop(self) -> None:
         """ Stop the connection and animation threads. """
         logger.debug("Stopping client...")
+        self._end_motion_session()
         self.vision.stop()
         self.conn.stop()
         self.anim_controller.stop()
@@ -165,6 +214,9 @@ class Client(event.Dispatcher):
         logger.debug("Connecting...")
         self._robot_found.clear()
         self._robot_ready.clear()
+        with self._state_lock:
+            self._state_current = False
+            self._table_memory = edges.TableMemory()
         self.conn.connect()
 
     def disconnect(self) -> None:
@@ -172,7 +224,16 @@ class Client(event.Dispatcher):
         logger.debug("Disconnecting...")
         self._robot_found.clear()
         self._robot_ready.clear()
+        self._end_motion_session()
         self.conn.disconnect()
+
+    def _end_motion_session(self) -> None:
+        with self._state_lock:
+            self._state_current = False
+        self.anim_controller.cancel_wheel_animation()
+        with self._motor_lock:
+            if self._wheels_driving or self._path_lock.locked():
+                self.stop_all_motors()
 
     def _enable_robot(self) -> None:
         # Enable
@@ -326,20 +387,32 @@ class Client(event.Dispatcher):
 
     def _on_robot_state(self, cli: Any, pkt: protocol_encoder.RobotState) -> None:
         del cli
-        self.pose_frame_id = pkt.pose_frame_id
-        self.pose = util.Pose(pkt.pose_x, pkt.pose_y, pkt.pose_z,
-                              angle_z=util.Angle(radians=pkt.pose_angle_rad), origin_id=pkt.pose_origin_id)
-        self.pose_pitch = util.Angle(radians=pkt.pose_pitch_rad)
-        self.head_angle = util.Angle(radians=pkt.head_angle_rad)
-        self.left_wheel_speed = util.Speed(mmps=pkt.lwheel_speed_mmps)
-        self.right_wheel_speed = util.Speed(mmps=pkt.rwheel_speed_mmps)
-        self.lift_position = robot.LiftPosition(angle=util.Angle(radians=pkt.lift_angle_rad))
-        self.battery_voltage = pkt.battery_voltage
-        self.accel = util.Vector3(pkt.accel_x, pkt.accel_y, pkt.accel_z)
-        self.gyro = util.Vector3(pkt.gyro_x, pkt.gyro_y, pkt.gyro_z)
-        self.cliff_data_raw = tuple(pkt.cliff_data_raw)
-        old_status = self.robot_status
-        self.robot_status = pkt.status
+        received_at = time.monotonic()
+        values = (pkt.pose_x, pkt.pose_y, pkt.pose_z, pkt.pose_angle_rad, pkt.pose_pitch_rad,
+                  pkt.lwheel_speed_mmps, pkt.rwheel_speed_mmps, pkt.head_angle_rad, pkt.lift_angle_rad,
+                  pkt.accel_x, pkt.accel_y, pkt.accel_z, pkt.gyro_x, pkt.gyro_y, pkt.gyro_z, pkt.battery_voltage)
+        if not all(math.isfinite(value) for value in values):
+            return
+        with self._state_lock:
+            self.pose_frame_id = pkt.pose_frame_id
+            self.pose = util.Pose(pkt.pose_x, pkt.pose_y, pkt.pose_z,
+                                  angle_z=util.Angle(radians=pkt.pose_angle_rad), origin_id=pkt.pose_origin_id)
+            self.pose_pitch = util.Angle(radians=pkt.pose_pitch_rad)
+            self.head_angle = util.Angle(radians=pkt.head_angle_rad)
+            self.left_wheel_speed = util.Speed(mmps=pkt.lwheel_speed_mmps)
+            self.right_wheel_speed = util.Speed(mmps=pkt.rwheel_speed_mmps)
+            self.lift_position = robot.LiftPosition(angle=util.Angle(radians=pkt.lift_angle_rad))
+            self.battery_voltage = pkt.battery_voltage
+            self.accel = util.Vector3(pkt.accel_x, pkt.accel_y, pkt.accel_z)
+            self.gyro = util.Vector3(pkt.gyro_x, pkt.gyro_y, pkt.gyro_z)
+            self.cliff_data_raw = tuple(pkt.cliff_data_raw)
+            old_status = self.robot_status
+            self.robot_status = pkt.status
+            self._table_memory.observe(pkt.pose_x, pkt.pose_y, pkt.pose_angle_rad, pkt.pose_origin_id,
+                                       pkt.status, received_at)
+            self._state_received_at = received_at
+            self._state_current = True
+            self._state_event.set()
         self.dispatch(event.EvtRobotStateUpdated, self)
         # Dispatch status flag change events.
         for flag, evt in event.STATUS_EVENTS.items():
@@ -347,20 +420,64 @@ class Client(event.Dispatcher):
                 state = (pkt.status & flag) != 0
                 logger.debug("%s: %i", robot.RobotStatusFlagNames[flag], state)
                 self.dispatch(evt, self, state)
-        # Orientation
-        if pkt.pose_angle_rad < -0.4:
-            robot_orientation = robot.RobotOrientation.ON_LEFT_SIDE
-        elif pkt.pose_angle_rad > 0.4:
-            robot_orientation = robot.RobotOrientation.ON_RIGHT_SIDE
-        elif pkt.pose_pitch_rad < -1.0:
-            robot_orientation = robot.RobotOrientation.ON_FACE
-        elif pkt.pose_pitch_rad > 1.0:
-            robot_orientation = robot.RobotOrientation.ON_BACK
-        else:
-            robot_orientation = robot.RobotOrientation.ON_THREADS
+        # Orientation, from gravity in the body frame (the pose angle is a heading).
+        robot_orientation = sensors.detect_orientation(
+            (pkt.accel_x, pkt.accel_y, pkt.accel_z), pkt.head_angle_rad, pkt.pose_pitch_rad,
+            previous=self.robot_orientation)
         if self.robot_orientation != robot_orientation:
             self.robot_orientation = robot_orientation
             self.dispatch(event.EvtRobotOrientationChange, self, robot_orientation)
+        # Taps, only while the robot is still.
+        flags = pkt.status
+        still = (flags & (robot.RobotStatusFlag.LIFT_IN_POS | robot.RobotStatusFlag.HEAD_IN_POS)
+                 == robot.RobotStatusFlag.LIFT_IN_POS | robot.RobotStatusFlag.HEAD_IN_POS
+                 and not flags & (robot.RobotStatusFlag.IS_PICKED_UP | robot.RobotStatusFlag.IS_FALLING
+                                  | robot.RobotStatusFlag.IS_ANIMATING | robot.RobotStatusFlag.ARE_WHEELS_MOVING)
+                 and abs(pkt.lwheel_speed_mmps) + abs(pkt.rwheel_speed_mmps) < 1.0
+                 and robot_orientation == robot.RobotOrientation.ON_THREADS)
+        if self.tap_detector.update(received_at, (pkt.accel_x, pkt.accel_y, pkt.accel_z),
+                                    (pkt.gyro_x, pkt.gyro_y, pkt.gyro_z), still):
+            self.dispatch(event.EvtRobotTapped, self)
+
+    def state_age(self) -> float:
+        """Seconds since the last valid RobotState, or infinity until the first valid report."""
+        with self._state_lock:
+            return math.inf if self._state_received_at is None else time.monotonic() - self._state_received_at
+
+    def _await_fresh_state(self) -> None:
+        """Wait briefly for a fresh state: wait_for_robot() can return before the first report is processed."""
+        if current_thread() is self.conn:
+            # Reports are processed by this thread: none can arrive while it waits.
+            return
+        with self._state_lock:
+            if self._state_current and self.state_age() < _STATE_MAX_AGE:
+                return
+            self._state_event.clear()
+        self._state_event.wait(_STATE_WAIT_SECONDS)
+
+    def _wheel_motion_error(self, origin_id: int | None = None) -> str | None:
+        """Check whether an unattended wheel movement can continue from the current pose."""
+        with self._state_lock:
+            if not self._state_current or self.state_age() >= _STATE_MAX_AGE:
+                return "Robot state is missing or stale."
+            flags = self.robot_status
+            if flags & (robot.RobotStatusFlag.IS_PICKED_UP | robot.RobotStatusFlag.IS_FALLING):
+                return "The robot is picked up or falling."
+            if flags & robot.RobotStatusFlag.CLIFF_DETECTED:
+                return "The robot detects a cliff."
+            if origin_id is not None and self.pose.origin_id != origin_id:
+                return "The robot pose origin changed during the movement."
+            if not self._table_memory.can_turn(self.pose.position.x, self.pose.position.y,
+                                               self.pose.origin_id, time.monotonic()):
+                return "A known edge is within reach of the robot."
+        return None
+
+    @property
+    def battery_percent(self) -> int | None:
+        """ Indicative charge in %, from the battery voltage; None on the charger or if unknown. """
+        if self.robot_status & robot.RobotStatusFlag.IS_ON_CHARGER:
+            return None
+        return sensors.estimate_battery_percent(self.battery_voltage)
 
     def _on_robot_picked_up(self, cli: Any, state: bool) -> None:
         del cli
@@ -458,20 +575,27 @@ class Client(event.Dispatcher):
     def set_head_angle(self, angle: float, accel: float = 10.0, max_speed: float = 10.0,
                        duration: float = 0.0) -> None:
         """ Move the head to an angle in radians, with acceleration and maximum speed in rad/s^2 and rad/s. """
-        pkt = protocol_encoder.SetHeadAngle(angle_rad=angle, accel_rad_per_sec2=accel,
-                                            max_speed_rad_per_sec=max_speed, duration_sec=duration)
+        _finite(angle, accel, max_speed)
+        angle = max(robot.MIN_HEAD_ANGLE.radians, min(robot.MAX_HEAD_ANGLE.radians, angle))
+        pkt = protocol_encoder.SetHeadAngle(angle_rad=angle, accel_rad_per_sec2=_limit_rate(accel, _MAX_JOINT_RATE),
+                                            max_speed_rad_per_sec=_limit_rate(max_speed, _MAX_JOINT_RATE),
+                                            duration_sec=_bounded_duration(duration))
         self.conn.send(pkt)
 
     def move_head(self, speed: float) -> None:
         """ Move the head at a speed in rad/s. Negative values move it down. """
-        pkt = protocol_encoder.MoveHead(speed_rad_per_sec=speed)
+        _finite(speed)
+        pkt = protocol_encoder.MoveHead(speed_rad_per_sec=_limit_rate(speed, _MAX_JOINT_RATE))
         self.conn.send(pkt)
 
     def set_lift_height(self, height: float, accel: float = 10.0, max_speed: float = 10.0,
                         duration: float = 0.0) -> None:
         """ Move the lift to a height in mm, with acceleration and maximum speed in rad/s^2 and rad/s. """
-        pkt = protocol_encoder.SetLiftHeight(height_mm=height, accel_rad_per_sec2=accel,
-                                             max_speed_rad_per_sec=max_speed, duration_sec=duration)
+        _finite(height, accel, max_speed)
+        height = max(robot.MIN_LIFT_HEIGHT.mm, min(robot.MAX_LIFT_HEIGHT.mm, height))
+        pkt = protocol_encoder.SetLiftHeight(height_mm=height, accel_rad_per_sec2=_limit_rate(accel, _MAX_JOINT_RATE),
+                                             max_speed_rad_per_sec=_limit_rate(max_speed, _MAX_JOINT_RATE),
+                                             duration_sec=_bounded_duration(duration))
         self.conn.send(pkt)
 
     def calibrate_motors(self, head: bool = True, lift: bool = True) -> None:
@@ -481,55 +605,89 @@ class Client(event.Dispatcher):
 
     def move_lift(self, speed: float) -> None:
         """ Move the lift at a speed in rad/s. Negative values move it down. """
-        pkt = protocol_encoder.MoveLift(speed_rad_per_sec=speed)
+        _finite(speed)
+        pkt = protocol_encoder.MoveLift(speed_rad_per_sec=_limit_rate(speed, _MAX_JOINT_RATE))
         self.conn.send(pkt)
 
     def drive_wheels(self, lwheel_speed: float, rwheel_speed: float,
                      lwheel_acc: float = 0.0, rwheel_acc: float = 0.0,
-                     duration: float | None = None) -> None:
+                     duration: float | None = None, *, lease: float | None = None) -> None:
         """
-        Drive the wheels at speeds in mm/s, with accelerations in mm/s^2. Stops after duration seconds, if given.
+        Drive the wheels, at speeds clamped to robot.MAX_WHEEL_SPEED.
+
+        With a duration, capped at 10 seconds, block and then stop the motors, also when interrupted. Without one,
+        return immediately: the wheels run until stop_all_motors() or disconnect(). A lease (in seconds, capped at 10)
+        makes the client stop the motors unless another wheel command replaces this one before it expires.
+        Neither protects against the death or suspension of the whole process.
         """
-        pkt = protocol_encoder.DriveWheels(lwheel_speed_mmps=lwheel_speed, rwheel_speed_mmps=rwheel_speed,
-                                           lwheel_accel_mmps2=lwheel_acc, rwheel_accel_mmps2=rwheel_acc)
-        self.conn.send(pkt)
-        if duration is not None:
-            time.sleep(duration)
-            self.stop_all_motors()
+        _finite(lwheel_speed, rwheel_speed, lwheel_acc, rwheel_acc)
+        pkt = protocol_encoder.DriveWheels(
+            lwheel_speed_mmps=_limit_rate(lwheel_speed, robot.MAX_WHEEL_SPEED.mmps),
+            rwheel_speed_mmps=_limit_rate(rwheel_speed, robot.MAX_WHEEL_SPEED.mmps),
+            lwheel_accel_mmps2=_limit_rate(lwheel_acc, _MAX_WHEEL_ACCEL),
+            rwheel_accel_mmps2=_limit_rate(rwheel_acc, _MAX_WHEEL_ACCEL))
+        if duration is not None and lease is not None:
+            raise ValueError("Use either a duration or a lease.")
+        seconds = _bounded_duration(duration) if duration is not None else None
+        if lease is not None:
+            lease = _bounded_duration(lease)
+        if duration is not None and seconds != duration:
+            logger.warning("Wheel drive duration of %g seconds was capped at %g seconds.", duration, seconds)
+        self._send_wheel_command(pkt, seconds, lease, moving=bool(lwheel_speed or rwheel_speed))
 
     def drive_straight(self, distance_mm: float, speed_mmps: float) -> None:
-        """ Drive straight for a distance (negative to drive backwards) and stop. Blocks until done. """
+        """
+        Drive straight for a distance (negative to drive backwards) and stop. Blocks until done.
+
+        Like drive_wheels(), the speed is clamped to robot.MAX_WHEEL_SPEED and the drive lasts at most 10 seconds.
+        """
+        _finite(distance_mm, speed_mmps)
         if speed_mmps <= 0.0:
             raise ValueError("Speed must be positive.")
         speed = speed_mmps if distance_mm >= 0.0 else -speed_mmps
         self.drive_wheels(speed, speed, duration=abs(distance_mm) / speed_mmps)
 
     def drive_arc(self, speed_mmps: float, radius_mm: int, accel_mmps2: float = 0.0,
-                  duration: float | None = None) -> None:
+                  duration: float | None = None, *, lease: float | None = None) -> None:
         """
         Drive along an arc with the given turning radius (positive to turn left, negative to turn right).
         Use robot.RADIUS_STRAIGHT to drive straight. If duration is given, stop after it.
+
+        As with drive_wheels(), the speed is clamped to robot.MAX_WHEEL_SPEED, a duration is capped at 10 seconds and
+        a lease (in seconds, capped at 10) stops the motors unless another wheel command replaces this one.
         """
         if radius_mm == robot.RADIUS_TURN_IN_PLACE:
             raise ValueError("Use turn_in_place_at_speed() to turn in place.")
-        pkt = protocol_encoder.DriveArc(speed=speed_mmps, accel=accel_mmps2, radius_mm=radius_mm)
-        self.conn.send(pkt)
-        if duration is not None:
-            time.sleep(duration)
-            self.stop_all_motors()
+        _finite(speed_mmps, accel_mmps2)
+        if duration is not None and lease is not None:
+            raise ValueError("Use either a duration or a lease.")
+        seconds = _bounded_duration(duration) if duration is not None else None
+        if lease is not None:
+            lease = _bounded_duration(lease)
+        pkt = protocol_encoder.DriveArc(speed=_limit_rate(speed_mmps, robot.MAX_WHEEL_SPEED.mmps),
+                                        accel=_limit_rate(accel_mmps2, _MAX_WHEEL_ACCEL), radius_mm=radius_mm)
+        self._send_wheel_command(pkt, seconds, lease, moving=bool(speed_mmps))
 
     def turn_in_place_at_speed(self, speed_rad_per_sec: float, accel_rad_per_sec2: float = 50.0,
-                               duration: float | None = None) -> None:
+                               duration: float | None = None, *, lease: float | None = None) -> None:
         """
         Turn in place at a speed (positive to turn left, negative to turn right), up to robot.MAX_TURN_SPEED.
         If duration is given, stop after it.
+
+        Speed and acceleration are clamped like those of turn_in_place_at_angular_speed(); a duration is capped at
+        10 seconds and a lease (in seconds, capped at 10) stops the motors unless another wheel command replaces this
+        one.
         """
-        pkt = protocol_encoder.DriveArc(speed=speed_rad_per_sec, accel=accel_rad_per_sec2,
+        _finite(speed_rad_per_sec, accel_rad_per_sec2)
+        if duration is not None and lease is not None:
+            raise ValueError("Use either a duration or a lease.")
+        seconds = _bounded_duration(duration) if duration is not None else None
+        if lease is not None:
+            lease = _bounded_duration(lease)
+        pkt = protocol_encoder.DriveArc(speed=_limit_rate(speed_rad_per_sec, _MAX_TURN_SPEED),
+                                        accel=_limit_rate(accel_rad_per_sec2, _MAX_TURN_SPEED),
                                         radius_mm=robot.RADIUS_TURN_IN_PLACE)
-        self.conn.send(pkt)
-        if duration is not None:
-            time.sleep(duration)
-            self.stop_all_motors()
+        self._send_wheel_command(pkt, seconds, lease, moving=bool(speed_rad_per_sec))
 
     def turn_in_place(self, angle_rad: float, speed_rad_per_sec: float = math.radians(100.0),
                       accel_rad_per_sec2: float = 50.0, angle_tolerance_rad: float = math.radians(2.0),
@@ -537,11 +695,79 @@ class Client(event.Dispatcher):
         """
         Turn in place by an angle (positive to turn left), or to an absolute heading.
         The speed is limited to robot.MAX_TURN_SPEED.
+
+        Speed and acceleration are clamped like those of turn_in_place_at_angular_speed().
         """
-        pkt = protocol_encoder.TurnInPlace(angle_rad=angle_rad, speed_rad_per_sec=speed_rad_per_sec,
-                                           accel_rad_per_sec2=accel_rad_per_sec2,
+        _finite(angle_rad, speed_rad_per_sec, accel_rad_per_sec2, angle_tolerance_rad)
+        pkt = protocol_encoder.TurnInPlace(angle_rad=angle_rad,
+                                           speed_rad_per_sec=_limit_rate(speed_rad_per_sec, _MAX_TURN_SPEED),
+                                           accel_rad_per_sec2=_limit_rate(accel_rad_per_sec2, _MAX_TURN_SPEED),
                                            angle_tolerance_rad=angle_tolerance_rad, is_absolute=is_absolute)
-        self.conn.send(pkt)
+        self._send_wheel_command(pkt, None, None, moving=True)
+
+    def turn_in_place_at_angular_speed(self, speed: util.Angle, accel: float = 10.0, *,
+                                       lease: float | None = None) -> None:
+        """
+        Turn on the spot at an angular speed per second (positive: counterclockwise) until stop_all_motors().
+
+        A lease (in seconds, capped at 10) makes the client stop the motors unless another wheel command replaces
+        this one before it expires.
+
+        The firmware drives the treads: wheel speeds computed from the width of the robot turn it less than half as far.
+        """
+        _finite(speed.radians, accel)
+        if lease is not None:
+            lease = _bounded_duration(lease)
+        pkt = protocol_encoder.TurnInPlaceAtAngularSpeed(
+            speed_rad_per_sec=_limit_rate(speed.radians, _MAX_TURN_SPEED),
+            accel_rad_per_sec2=_limit_rate(accel, _MAX_TURN_SPEED))
+        self._send_wheel_command(pkt, None, lease, moving=bool(speed.radians))
+
+    def _send_wheel_command(self, pkt: protocol_encoder.Packet, duration: float | None, lease: float | None, *,
+                            moving: bool) -> None:
+        expiry = duration if duration is not None else lease if moving else None
+        timer: Timer | None = None
+        if expiry is not None:
+            timer = Timer(expiry, lambda: self._stop_wheel_command(timer))
+            timer.daemon = True
+        with self._motor_lock:
+            self._release_wheel_timer()
+            self._wheel_timer = timer
+            self._wheels_driving = moving
+            try:
+                self.conn.send(pkt)
+                if timer is not None:
+                    timer.start()
+            except BaseException:
+                self.stop_all_motors()
+                raise
+        if duration is not None:
+            try:
+                time.sleep(duration)
+            finally:
+                self._stop_wheel_command(timer)
+
+    def _stop_wheel_command(self, timer: Timer | None) -> None:
+        """Stop the motors, unless a newer command has replaced the one that this timer belongs to."""
+        with self._motor_lock:
+            if self._wheel_timer is timer:
+                self.stop_all_motors()
+
+    def _release_wheel_timer(self) -> None:
+        if self._wheel_timer is not None:
+            self._wheel_timer.cancel()
+            self._wheel_timer = None
+
+    def _end_wheel_command(self) -> None:
+        self._release_wheel_timer()
+        self._wheels_driving = False
+        self._path_cancelled.set()
+
+    def _stop_wheels(self) -> None:
+        """Stop the wheels, leaving head and lift movements running."""
+        with self._motor_lock:
+            self._end_wheel_command()
+            self.conn.send(protocol_encoder.DriveWheels())
 
     def enable_stop_on_cliff(self, enable: bool = True) -> None:
         """ Enable or disable stopping the wheels when a cliff is detected. """
@@ -550,38 +776,113 @@ class Client(event.Dispatcher):
 
     def stop_all_motors(self) -> None:
         """ Stop all motors. """
-        pkt = protocol_encoder.StopAllMotors()
-        self.conn.send(pkt)
+        with self._motor_lock:
+            self._end_wheel_command()
+            self.conn.send(protocol_encoder.StopAllMotors())
 
-    def go_to_pose(self, pose: util.Pose, relative_to_robot: bool = False) -> None:
-        """ Move to a specific pose (position and orientation). """
+    def go_to_pose(self, pose: util.Pose, relative_to_robot: bool = False, *,
+                   timeout: float = _MAX_PATH_SECONDS) -> None:
+        """Move up to 300 mm with fresh robot state and a timeout of at most 20 seconds.
 
-        if relative_to_robot:
-            pose = util.Pose(self.pose.position.x, self.pose.position.y,
-                             self.pose.position.z, angle_z=self.pose.rotation.angle_z).define_pose_relative_this(pose)
+        Wait up to a second for a fresh state first.
 
-        pkt: protocol_encoder.Packet = protocol_encoder.AppendPathSegLine(
-            from_x=self.pose.position.x, from_y=self.pose.position.y,
-            to_x=pose.position.x, to_y=pose.position.y,
-            speed_mmps=100.0, accel_mmps2=20.0, decel_mmps2=20.0)
-        self.conn.send(pkt)
-        pkt = protocol_encoder.AppendPathSegPointTurn(
-            x=pose.position.x, y=pose.position.y,
-            angle_rad=pose.rotation.angle_z.radians,
-            angle_tolerance_rad=0.01,
-            speed_mmps=40.0, accel_mmps2=20.0, decel_mmps2=20.0)
-        self.conn.send(pkt)
-        pkt = protocol_encoder.ExecutePath(event_id=1)
-        self.conn.send(pkt)
+        Raise InvalidOperation if the path is cancelled or interrupted, or Timeout if it takes too long.
+        """
+        timeout = _bounded_duration(timeout, _MAX_PATH_SECONDS)
+        _finite(*pose.position.x_y_z, *pose.rotation.q0_q1_q2_q3)
+        if not self._path_lock.acquire(blocking=False):
+            raise exception.InvalidOperation("A path is already in progress.")
+        try:
+            self._await_fresh_state()
+            self._go_to_pose(pose, relative_to_robot, timeout)
+        finally:
+            self._path_lock.release()
 
-        e = Event()
+    def _go_to_pose(self, pose: util.Pose, relative_to_robot: bool, timeout: float) -> None:
+        with self._state_lock:
+            current = self.pose
+            if relative_to_robot:
+                pose = current.define_pose_relative_this(pose)
+            _finite(*pose.position.x_y_z)
+            x, y = current.position.x, current.position.y
+            dx, dy = pose.position.x - x, pose.position.y - y
+            distance = math.hypot(dx, dy)
+            if distance > _MAX_PATH_DISTANCE_MM:
+                raise ValueError(f"Path exceeds {_MAX_PATH_DISTANCE_MM:g} mm.")
+            reason = self._wheel_motion_error()
+            if reason:
+                raise exception.InvalidOperation(reason)
+            # Cover the line with overlapping footprint margins, including the final turn.
+            steps = max(1, math.ceil(distance / 10.0))
+            clearance = edges.SWEEP_MM + edges.TURN_MARGIN_MM + distance / (2 * steps)
+            now = time.monotonic()
+            for step in range(steps + 1):
+                if self._table_memory.edge_distance(x + dx * step / steps, y + dy * step / steps,
+                                                    current.origin_id, now) < clearance:
+                    raise exception.InvalidOperation("The path passes too close to a known edge.")
 
-        def event_wait(_: Any, pkt2: protocol_encoder.PathFollowingEvent) -> None:
-            if pkt2.event_type != protocol_encoder.PathEventType.PATH_STARTED:
-                e.set()
+        try:
+            heading = pose.rotation.angle_z.radians
+            _finite(heading)
+            line = protocol_encoder.AppendPathSegLine(from_x=x, from_y=y, to_x=pose.position.x, to_y=pose.position.y,
+                                                      speed_mmps=100.0, accel_mmps2=20.0, decel_mmps2=20.0)
+            turn = protocol_encoder.AppendPathSegPointTurn(x=pose.position.x, y=pose.position.y, angle_rad=heading,
+                                                           angle_tolerance_rad=0.01, speed_mmps=40.0,
+                                                           accel_mmps2=20.0, decel_mmps2=20.0)
+            line.to_bytes()
+            turn.to_bytes()
+        except OverflowError as exc:
+            raise ValueError("Pose is outside the protocol's numeric range.") from exc
 
-        self.add_handler(protocol_encoder.PathFollowingEvent, event_wait)
-        e.wait()
+        done = Event()
+        result = protocol_encoder.PathEventType.PATH_STARTED
+        path_id = self._next_path_event_id
+        self._next_path_event_id = path_id % 65535 + 1
+
+        def finish_path(_: Any, pkt: protocol_encoder.PathFollowingEvent) -> None:
+            nonlocal result
+            if (not done.is_set() and pkt.event_id == path_id
+                    and pkt.event_type != protocol_encoder.PathEventType.PATH_STARTED):
+                result = pkt.event_type
+                done.set()
+
+        handler = self.add_handler(protocol_encoder.PathFollowingEvent, finish_path)
+        started = False
+        completed = False
+        try:
+            with self._motor_lock:
+                reason = self._wheel_motion_error(current.origin_id)
+                if reason:
+                    raise exception.InvalidOperation(reason)
+                if self._wheels_driving:
+                    self.stop_all_motors()
+                self._path_cancelled.clear()
+                started = True
+                self.conn.send(protocol_encoder.ClearPath())
+                self.conn.send(line)
+                self.conn.send(turn)
+                self.conn.send(protocol_encoder.ExecutePath(event_id=path_id))
+            deadline = time.monotonic() + timeout
+            while not done.is_set() and not self._path_cancelled.is_set():
+                reason = self._wheel_motion_error(current.origin_id)
+                if reason:
+                    raise exception.InvalidOperation(reason)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise exception.Timeout("Timed out waiting for the path to finish.")
+                done.wait(min(remaining, _MOTION_POLL_INTERVAL))
+            if self._path_cancelled.is_set():
+                raise exception.InvalidOperation("The path was cancelled.")
+            if result != protocol_encoder.PathEventType.PATH_COMPLETED:
+                raise exception.InvalidOperation(f"The path ended with {result.name}.")
+            completed = True
+        finally:
+            self.del_handler(protocol_encoder.PathFollowingEvent, handler)
+            if started and not completed:
+                try:
+                    self.stop_all_motors()
+                finally:
+                    self.conn.send(protocol_encoder.ClearPath())
 
     def set_backpack_lights(self,
                             left_light: protocol_encoder.LightState,
@@ -657,62 +958,103 @@ class Client(event.Dispatcher):
         logger.debug("Loaded {} in {:.02f} s.".format(fspec, time.perf_counter() - start_time))
 
     def play_anim_ppclip(self, ppclip: anim.PreprocessedClip,
-                         audio_pkts: list[protocol_encoder.OutputAudio] | None = None) -> None:
+                         audio_pkts: list[protocol_encoder.OutputAudio] | None = None, *,
+                         supervised: bool = False) -> None:
         """
-        Play a preprocessed animation clip, canceling any animation that is playing.
+        Play a prepared clip of up to 30 seconds, including any supplied wheel keyframes.
 
-        audio_pkts are the clip's sound, one packet per animation frame from the start of the clip. The animation
-        is extended until the sound ends.
+        A clip that moves the wheels raises InvalidOperation without a fresh, safe robot state (waiting up to a
+        second for one), and is cancelled when the state stops being safe or the calling thread exits.
+
+        With supervised=True those checks are skipped, for movements that need an unsafe state, such as turning
+        the robot back on its tracks. The caller must then watch the robot and call cancel_anim() or
+        stop_all_motors() itself. The length limit, the playback timeout and the final wheel stop still apply.
+
+        audio_pkts are the sound, one packet per animation frame from the start of the clip. The animation is extended
+        until the sound ends. A sound longer than the length limit is cut.
         """
         audio_pkts = audio_pkts or []
-
-        # Ensure no other animation is playing.
-        self.cancel_anim()
-
-        # Start animation.
-        pkt: protocol_encoder.Packet = protocol_encoder.StartAnimation(anim_id=self._next_anim_id)
-        self.anim_controller.play_anim_frame(None, None, (pkt, ))
-        # The animation ID is one byte. Wrap it, skipping 0.
-        self._next_anim_id = self._next_anim_id % 255 + 1
-
-        # Send frames to the animation controller.
-        frames = list(sorted(ppclip.keyframes.keys()))
-        # Start time of the next animation frame.
-        time_ms = 0
-        # Number of animation frames sent, which is also the index of the next audio packet.
-        frame = 0
-        for frame_ms in frames:
-            # Pause until the frame that contains the keyframe.
-            while time_ms + 33 <= frame_ms:
-                self.anim_controller.play_anim_frame(self._get_audio_pkt(audio_pkts, frame), None, None)
-                time_ms += 33
-                frame += 1
-
-            audio_pkt = self._get_audio_pkt(audio_pkts, frame)
-            image_pkt = None
-            pkts = []
-            for action in ppclip.keyframes[frame_ms]:
+        # Send frames to the animation controller, one per 1/30 s. Keyframes whose trigger
+        # times fall in the same frame share it: a frame per keyframe stretched the animation
+        # and put silent frames between consecutive audio frames (choppy sound).
+        frames: dict[int, list[Any]] = {}
+        if not all(isinstance(at, int) for at in ppclip.keyframes):
+            raise ValueError("Animation keyframe times must be integer milliseconds.")
+        times = sorted(ppclip.keyframes)
+        # The sound starts at the start of the clip, which can come before its first keyframe.
+        start = times[0] if times and not audio_pkts else 0
+        max_seconds = anim_controller.AnimationController.MAX_ANIMATION_SECONDS
+        if times and times[-1] - start >= max_seconds * 1000:
+            raise ValueError(f"Animation exceeds {max_seconds:g} seconds.")
+        for at in times:
+            index = round((at - start) * robot.FRAME_RATE / 1000)
+            frame = frames.setdefault(index, [None, None, {}])
+            for action in ppclip.keyframes[at]:
                 if isinstance(action, protocol_encoder.OutputAudio):
-                    audio_pkt = action
+                    frame[0] = action
                 elif isinstance(action, protocol_encoder.DisplayImage):
-                    image_pkt = action
-                elif isinstance(action, protocol_encoder.Packet):
-                    pkts.append(action)
-            self.anim_controller.play_anim_frame(audio_pkt, image_pkt, pkts)
-            time_ms += 33
-            frame += 1
+                    frame[1] = action
+                elif isinstance(action, _ANIMATION_ACTIONS):
+                    # The robot takes one keyframe of each kind per frame: the latest wins.
+                    frame[2].pop(type(action), None)
+                    frame[2][type(action)] = action
+                else:
+                    raise ValueError("Unsupported packet in animation: {}.".format(type(action).__name__))
+        num_frames = max(frames) + 1 if frames else 0
+        if num_frames + 2 > min(max_seconds * robot.FRAME_RATE, anim_controller.AnimationQueue.MAXLEN):
+            raise ValueError(f"Animation exceeds the {max_seconds:g}-second playback limit.")
 
-        # Let the last keyframes and the sound finish before ending the animation.
-        tail_ms = ppclip.duration_ms - (frames[-1] if frames else 0)
+        # Let the last keyframes and the sound finish before ending the animation: the end of the clip can come after
+        # its last keyframe starts (e.g. a final TurnToRecordedHeading).
+        tail_ms = getattr(ppclip, "duration_ms", 0) - (times[-1] if times else 0)
+        tail_frames = 0
         elapsed_ms = 33
-        while elapsed_ms < tail_ms or frame < len(audio_pkts):
-            self.anim_controller.play_anim_frame(self._get_audio_pkt(audio_pkts, frame), None, None)
+        while elapsed_ms < tail_ms:
+            tail_frames += 1
             elapsed_ms += 33
-            frame += 1
+        if num_frames + tail_frames + 2 > min(max_seconds * robot.FRAME_RATE, anim_controller.AnimationQueue.MAXLEN):
+            raise ValueError(f"Animation exceeds the {max_seconds:g}-second playback limit.")
+        max_frames = int(min(max_seconds * robot.FRAME_RATE, anim_controller.AnimationQueue.MAXLEN)) - 2
+        audio_pkts = audio_pkts[:max_frames]
+        tail_frames = max(tail_frames, len(audio_pkts) - num_frames)
 
-        # End animation.
-        pkt = protocol_encoder.EndAnimation()
-        self.anim_controller.play_anim_frame(None, None, (pkt, ))
+        moves_wheels = False
+        playback_frames = num_frames + tail_frames + 2
+        for index, (_, _, actions) in frames.items():
+            for action in actions.values():
+                if isinstance(action, (protocol_encoder.AnimHead, protocol_encoder.AnimLift)):
+                    end_time = index / robot.FRAME_RATE + action.duration_ms / 1000
+                    if end_time > max_seconds:
+                        raise ValueError(f"Animation exceeds {max_seconds:g} seconds.")
+                    # The robot can still be executing the joint move after its keyframe has streamed.
+                    playback_frames = max(playback_frames, math.ceil(end_time * robot.FRAME_RATE) + 1)
+                if isinstance(action, protocol_encoder.TurnToRecordedHeading) or (
+                        isinstance(action, protocol_encoder.AnimBody) and action.speed != 0):
+                    moves_wheels = True
+
+        # Older frame sinks can still accept individual frames. The built-in controller holds
+        # its stream lock across cancellation and the complete submission.
+        submission = getattr(self.anim_controller, "animation_submission", None)
+        if moves_wheels and not supervised and submission is not None:
+            # Before taking the stream lock: the thread that processes reports also takes it.
+            self._await_fresh_state()
+        with submission(moves_wheels, playback_frames, supervised) if submission is not None else nullcontext():
+            self.cancel_anim()
+            start_pkt = protocol_encoder.StartAnimation(anim_id=self._next_anim_id)
+            self.anim_controller.play_anim_frame(None, None, (start_pkt,))
+            for index in range(num_frames):
+                audio_pkt, image_pkt, pkts = frames.get(index, (None, None, {}))
+                audio_pkt = audio_pkt or Client._get_audio_pkt(audio_pkts, index)
+                self.anim_controller.play_anim_frame(audio_pkt, image_pkt, list(pkts.values()))
+            for index in range(num_frames, num_frames + tail_frames):
+                self.anim_controller.play_anim_frame(Client._get_audio_pkt(audio_pkts, index), None, None)
+            end_packets: list[protocol_encoder.Packet] = []
+            if moves_wheels:
+                end_packets.append(protocol_encoder.AnimBody(speed=0, radius_mm=anim.BODY_STRAIGHT_RADIUS_MM))
+            end_packets.append(protocol_encoder.EndAnimation())
+            self.anim_controller.play_anim_frame(None, None, end_packets)
+            self._current_anim_id = self._next_anim_id
+            self._next_anim_id = self._next_anim_id % 255 + 1
 
     def play_anim(self, name: str, *, allowed_types: Any = None) -> None:
         """Play an original clip, optionally filtering to specified keyframe types."""
