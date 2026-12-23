@@ -21,6 +21,7 @@ Unreleased
     unlike in upstream. The behaviors that drive use leases, check the robot state and the known table edges first, and
     stop when they are interrupted; no behavior plays wheel keyframes. A reaction to a cliff, a pickup or a fall is
     never disabled by a running behavior.
+- Fixed `Dispatcher.wait_for()` leaving its handler registered after a timeout.
 - WEM audio is decoded by the built-in decoder of `pycozmo.audiokinetic` instead of an external vgmstream-cli:
     `audio.load_wem()`, `Client.play_wem()`, the animation sound renderer and the validation tool's sound test.
     `VgmstreamDecoder`, the `decoder` arguments of `AnimAudioRenderer`, `audio.load_wem()` and `Client.play_wem()`

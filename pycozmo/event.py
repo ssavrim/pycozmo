@@ -284,6 +284,10 @@ class Dispatcher(object):
     def wait_for(self, evt: Any, timeout: float | None = None) -> None:
         """ Wait for an event. Raises Timeout after timeout seconds, if given. """
         e = threading.Event()
-        self.add_handler(evt, lambda *args: e.set(), one_shot=True)
-        if not e.wait(timeout):
-            raise exception.Timeout("Failed to receive event in time.")
+        handler = self.add_handler(evt, lambda *args: e.set(), one_shot=True)
+        try:
+            if not e.wait(timeout):
+                raise exception.Timeout("Failed to receive event in time.")
+        finally:
+            # Only still registered when the event did not come.
+            self.del_handler(evt, handler)
