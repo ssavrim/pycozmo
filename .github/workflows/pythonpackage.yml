@@ -2,7 +2,7 @@ name: Python package
 
 on:
   pull_request:
-    branches: [master]
+    branches: [master, feat/cozmonaute]
   workflow_dispatch:
 
 jobs:
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The Linux and Windows jobs are required checks of the ruleset of the fork's master, by name.
+        # The Linux and Windows jobs are required before a change goes to feat/cozmonaute.
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
         os: [ubuntu-latest, windows-latest, macos-latest]
 

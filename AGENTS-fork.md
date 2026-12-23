@@ -4,7 +4,7 @@ This repository is the ssavrim fork of zayfod/pycozmo, the robot layer of
 Cozmonaute. These instructions add to upstream's [AGENTS.md](AGENTS.md) and take
 precedence over it where they differ. `CLAUDE.md` imports both files. Read
 [FORK.md](FORK.md) first: it says what the fork adds, how it follows upstream (a
-stack of theme commits rebased on zayfod/master) and where fork code goes.
+stack of theme commits on `feat/cozmonaute`, rebased on `master`, which is zayfod's) and where fork code goes.
 Consult [the architecture](docs/architecture.md), [the fork's notes](docs/fork.md),
 the relevant contracts in [docs/specs/](docs/specs/), and
 [the support audit](docs/robot_support_audit.md). An implemented API or passing
@@ -59,8 +59,10 @@ in short:
 - `pycozmo/wwise_audio.py`, `pycozmo/audiokinetic/hierarchy.py`: animation sound
   with the settings of the sound banks. `pycozmo/anim_library.py`: the animation
   library of the original application.
-- `pycozmo/brain.py`, `activity.py`, `emotions.py`, `needs.py`,
-  `behavior/`: the companion brain. `face_vision.py`: faces. `markers.py`,
+- `pycozmo/fork_brain/`: the companion brain and its decision engine.
+  `pycozmo/brain.py`, `activity.py`, `emotions.py`, `needs.py` and `behavior/`
+  are upstream's: do not change them. `pycozmo/anim_tracks.py`: the fork's changes
+  to the packets of clips. `face_vision.py`: faces. `markers.py`,
   `cube_lights.py`, `edges.py`, `sensors.py`, `resources.py`: the other fork
   modules.
 - `pycozmo/tools/`: also `validate.py` (on a robot), `markers_eval.py`, `mcp.py`
@@ -78,7 +80,7 @@ in short:
   [the MCP contract](docs/specs/mcp-server.md). MCP uses standard input/output;
   keep diagnostics out of its protocol output.
 - `CompanionBrain` suggests actions; the calling application supplies fresh
-  observations and enforces motion safety. `Brain.start()` enables the
+  observations and enforces motion safety. `fork_brain`'s `Brain.start()` enables the
   firmware's stop on cliff; `Client` alone does not.
 - Firmware updates, persistent robot writes and live movement are physical
   operations, separate from ordinary build and test commands. Verify behavior on

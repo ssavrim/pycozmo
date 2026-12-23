@@ -10,22 +10,28 @@ the robot validation tool. [CHANGES-fork.md](CHANGES-fork.md), [docs/fork.md](do
 
 Where the fork differs from upstream on purpose:
 
-- `Brain` does not drive unless it is created with `motion=True`. Behaviors that drive set `drives = True`, use the
-  `_drive()` and `_turn()` helpers of `ThreadedBehavior`, and never play wheel keyframes.
+- `pycozmo.fork_brain` is the fork's companion brain. Its `Brain` does not drive unless it is created with
+  `motion=True`; its behaviors that drive set `drives = True`, use the `_drive()` and `_turn()` helpers of its
+  `ThreadedBehavior`, and never play wheel keyframes. Upstream's `pycozmo.brain`, `activity`, `emotions`, `needs` and
+  `behavior` stay unchanged next to it: upstream's `Brain` drives on its own.
 - `pycozmo/conn.py` is the fork's transport (prioritized stop, checked acknowledgements). Port upstream's fixes to it
   by hand.
 - `Client.robot_orientation` is upstream's orientation from the accelerometer, plus `RobotOrientation.UPSIDE_DOWN`
   when the robot lies on its back with its treads up.
-- CI runs all 15 combinations of system and Python version. The ruleset of `master` requires the Linux and Windows
-  ones, `docs` and `package` by name, so renaming a job blocks merges. The macOS ones are not required: GitHub often
-  has no macOS runner free.
+- CI runs all 15 combinations of system and Python version on pull requests to `feat/cozmonaute`. GitHub often has no
+  macOS runner free.
 - `pycozmo.wwise_audio` makes the sound of animations with the settings of the sound banks. `pycozmo.anim_audio` is
   upstream's simpler engine, kept unchanged as the fallback; playback in `Client` is upstream's too.
 - `pycozmo.face_vision` detects and recognizes faces; `pycozmo.vision` is upstream's motion detection.
 
-## How master is built
+## Branches
 
-`master` is zayfod/master plus a short, linear stack of commits:
+- `master` is a copy of zayfod/master. Nothing is ever committed to it.
+- `feat/cozmonaute` holds everything the fork adds: `master` plus a short, linear stack of commits. Cozmonaute's
+  `third_party/pycozmo` submodule points to it.
+- A change to the fork is a pull request to `feat/cozmonaute`, never to `master`.
+
+## How feat/cozmonaute is built
 
 1. Structure commits, which set up where fork code goes (see [Layout rules](#layout-rules)).
 2. One commit per theme of the fork: tooling and instructions, CI, protocol messages, transport and connection,
@@ -33,15 +39,15 @@ Where the fork differs from upstream on purpose:
    robot tools, documentation. The message of each commit lists what it adds and the fork pull requests it comes
    from.
 
-At each sync, the stack is rebased onto the latest zayfod/master and `master` is force-pushed. The previous `master`
-is kept as a tag `archive/master-YYYY-MM-DD-<sha>`, so that old Cozmonaute submodule pins stay reachable. History
-before the rebase model (merges of zayfod/master, until 2026-12-23) is kept the same way.
+At each sync, `master` moves to the latest zayfod/master, the stack is rebased onto it and `feat/cozmonaute` is
+force-pushed. The previous `feat/cozmonaute` is kept as a tag `archive/cozmonaute-YYYY-MM-DD-<sha>`, so that old
+Cozmonaute submodule pins stay reachable. Until 30 December 2026, the stack was on `master` (`archive/master-*` tags).
 
 ## Keeping up with zayfod
 
 1. Run `scripts/sync-upstream.sh --dry-run` to see the new upstream commits and rehearse the rebase in a temporary
-   worktree, then `scripts/sync-upstream.sh` (or `scripts/sync-upstream.sh BASE`, default `origin/master`). It tags
-   BASE as `archive/master-DATE-SHA`, creates `sync/zayfod-DATE` from BASE and rebases it onto zayfod/master with
+   worktree, then `scripts/sync-upstream.sh` (or `scripts/sync-upstream.sh BASE`, default `origin/feat/cozmonaute`). It tags
+   BASE as `archive/cozmonaute-DATE-SHA`, creates `sync/zayfod-DATE` from BASE and rebases it onto zayfod/master with
    rerere enabled, squashing `fixup!` commits. When `pycozmo/protocol_encoder.py` conflicts, it regenerates it; when
    upstream changes a file that the fork removes (see [Layout rules](#layout-rules)), it keeps it removed and says so.
 2. If it stops on a conflict, resolve it, `git add` the files and run `scripts/sync-upstream.sh --continue`. Anything
@@ -50,21 +56,21 @@ before the rebase model (merges of zayfod/master, until 2026-12-23) is kept the 
 3. The script lists the upstream commits that touch files the fork changes or overrides (check that the fork kept
    each change), checks that the encoder is up to date and runs ruff, mypy and pytest.
 4. Try the result on the robot.
-5. Publish it with the commands the script prints: push the archive tag, then
-   `git push --force-with-lease=master:<old master> origin sync/zayfod-DATE:master`. The script never pushes.
-6. Bump the Cozmonaute submodule `third_party/pycozmo` to the new master.
+5. Publish it with the commands the script prints: push the archive tag, move `master` to zayfod/master, then
+   force-push `feat/cozmonaute` with a lease. The script never pushes.
+6. Bump the Cozmonaute submodule `third_party/pycozmo` to the new `feat/cozmonaute`.
 
-A weekly workflow (`.github/workflows/upstream-watch.yml`) opens or updates the issue "New zayfod commits to rebase
-on" when zayfod/master has commits that master is not based on, and closes it once master is rebased.
+GitHub only runs scheduled workflows of the default branch, `master`, which is zayfod's: nothing in the fork watches
+for new zayfod commits. `scripts/sync-upstream.sh --dry-run` lists them.
 
 ## Changing the fork
 
-- A change to an existing theme: commit it on a branch from `master` with `git commit --fixup=<theme commit>`, then
+- A change to an existing theme: commit it on a branch from `feat/cozmonaute` with `git commit --fixup=<theme commit>`, then
   squash it with `GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash zayfod/master` before publishing (the sync script
-  also squashes `fixup!` commits that reached `master`).
+  also squashes `fixup!` commits that reached `feat/cozmonaute`).
 - A new theme: add a commit to the stack, before the documentation commit, with a short subject and a body that lists
   what it adds and the pull requests it comes from.
-- Publishing a rewritten `master` follows step 5 above: tag the previous one, then force-push with a lease.
+- Publishing a rewritten `feat/cozmonaute` follows step 5 above: tag the previous one, then force-push with a lease.
 
 ## Layout rules
 
@@ -78,7 +84,7 @@ most often. So:
   `docs/source/index.rst` (`docs/source/fork.rst`), in README.md and in AGENTS.md.
 - **Client:** `pycozmo/client_upstream.py` is upstream's `pycozmo/client.py`, renamed without a change so that git
   carries upstream's changes over. Never edit it. `pycozmo/client/__init__.py` composes `Client` from it and one
-  mixin module per theme (`connection`, `sound`, `animations`, `robot_state`, `motion`, `objects`). Override an
+  mixin module per theme (`sound`, `animations`, `robot_state`, `motion`, `objects`). Override an
   upstream method in a mixin and call `super()`; replace it only when the fork really changes its body, and say so in
   the docstring.
 - **Protocol:** declare messages and changes to upstream's declarations in `pycozmo/protocol_declaration_fork.py`.
@@ -87,25 +93,21 @@ most often. So:
   CHANGES.md, which upstream writes at release time. The fork has no releases, so its entries come with each change,
   and each sync adds one for the upstream changes that affect the fork. Fork documentation goes in this file,
   [docs/fork.md](docs/fork.md) and `docs/specs/`; README.md and upstream's documentation pages stay upstream's.
-- **Tests:** fork tests go in new files (`tests/test_*_fork.py`, or the test file of a fork module). An upstream test
-  changes only when a fork change deliberately changes what it checks: `tests/test_send_thread.py` and
-  `tests/test_conn.py` (retransmission), `tests/test_animation_wire.py` (host-side variability, body motion stopped
-  with `AnimBody`), `tests/test_anim_controller.py` (the fork's animation controller sends the `EndAnimation` of a
-  cancellation at once, and completes a cancelled animation when the robot ends it), `tests/test_lights.py` and
-  `tests/test_anim.py` (colors encoded like the original application, with bit 15), and `tests/behavior/fakes.py`,
-  `orientation.py`, `test_react_to_robot_shaken.py`, `test_drive_off_charger.py` and `test_pounce_on_motion.py`
-  (behaviors that drive with leases and play no wheel keyframes). Upstream tests that check the internals of modules
-  that the fork rewrites are removed: `tests/test_brain.py` (replaced by `tests/test_brain_fork.py`),
-  `tests/test_activity.py` (replaced by `tests/test_activity_fork.py`; its tests of `Behavior.wants_to_run()` are in
-  `tests/behavior/test_wants_to_run_fork.py`) and `tests/tools/test_resources.py` (the download of the resources,
-  which the fork removes).
+- **Tests:** fork tests go in new files (`tests/test_*_fork.py`, `tests/fork_brain/`, or the test file of a fork
+  module). An upstream test changes only when a fork change deliberately changes what it checks:
+  `tests/test_send_thread.py` and `tests/test_conn.py` (retransmission), `tests/test_animation_wire.py` (host-side
+  variability), `tests/test_anim_controller.py` (the fork's animation controller sends the `EndAnimation` of a
+  cancellation at once, and completes a cancelled animation when the robot ends it), `tests/test_client_motion.py`
+  (`go_to_pose()` needs a fresh robot state), and `tests/test_lights.py` and `tests/test_anim.py` (colors encoded like
+  the original application, with bit 15). `tests/tools/test_resources.py` (the download of the resources, which the
+  fork removes) is removed.
 - **Fork-owned upstream modules:** where the fork rewrote an upstream module rather than adding to it, it changes it
   in place, and a conflict there is a reminder to port upstream's change by hand: `pycozmo/conn.py`, `frame.py`,
-  `anim_controller.py`, `anim.py`, `audio.py`, `lights.py`, `brain.py`, `activity.py`, `emotions.py`, `behavior/`,
-  `tools/update.py`, `tools/resources.py` and `examples/cube_lights.py` and `cube_light_animation.py`. Other upstream
-  files get a few lines: `event.py` (events of the fork), `robot.py` (`UPSIDE_DOWN`), `camera.py` (`SETTLE_TIME`),
-  `util.py`, `protocol_utils.py` and `tools/render.py`.
+  `anim_controller.py`, `lights.py`, `tools/update.py`, `tools/resources.py` and `examples/cube_lights.py` and
+  `cube_light_animation.py`. Other upstream files get a few lines: `anim.py` (calls to `anim_tracks.py`), `audio.py`
+  (WEM files and speech), `event.py` (events of the fork), `robot.py` (`UPSIDE_DOWN`), `camera.py` (`SETTLE_TIME`),
+  `util.py`, `protocol_utils.py`, `tools/render.py` and `tools/app.py` (the fork's `Brain`).
 - `pyproject.toml` and `.github/workflows/` changes stay minimal, in blocks of their own where possible.
 
-To measure the footprint: `git diff --stat zayfod/master master -- $(git ls-tree -r --name-only zayfod/master)` (`pycozmo/client.py`
+To measure the footprint: `git diff --stat master feat/cozmonaute -- $(git ls-tree -r --name-only zayfod/master)` (`pycozmo/client.py`
 shows as removed: it is `pycozmo/client_upstream.py`, unchanged).

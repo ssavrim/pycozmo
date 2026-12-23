@@ -45,8 +45,8 @@ Given members in file order, a mood, the current head angle (radians, optional) 
    **±0.05 rad** contains the head angle: the one whose cooldown ends first. No new cooldown.
 6. Otherwise: the first member of the group.
 
-`AnimationGroup.choose_member()` applies the same rules; without a cooldown table it does not
-remember cooldowns. `Client.play_anim_group()` keeps a cooldown table and passes its head angle.
+`Client.play_anim_group()` applies the same rules, with a cooldown table of its own and the head angle
+of the robot. Upstream's `AnimationGroup.choose_member()` picks by weight only.
 
 ## Face animation keyframes
 

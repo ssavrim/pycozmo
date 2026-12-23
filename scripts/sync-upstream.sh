@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Rebase the fork's stack of commits onto the latest zayfod/pycozmo master. See FORK.md.
 #
-#   scripts/sync-upstream.sh [--dry-run] [BASE]   rebase BASE (default origin/master) onto zayfod/master
+#   scripts/sync-upstream.sh [--dry-run] [BASE]   rebase BASE (default origin/feat/cozmonaute) onto zayfod/master
 #   scripts/sync-upstream.sh --continue           after resolving a conflict: continue the rebase, then check
 #   scripts/sync-upstream.sh --check              run the checks on the current branch only
 #   scripts/sync-upstream.sh --help
 #
-# The script tags BASE as archive/master-DATE-SHA (old Cozmonaute submodule pins stay reachable after the
+# The script tags BASE as archive/cozmonaute-DATE-SHA (old Cozmonaute submodule pins stay reachable after the
 # force-push), creates sync/zayfod-DATE from BASE and rebases it onto zayfod/master with rerere enabled. Squashes
 # "fixup!" commits into their theme commit. When pycozmo/protocol_encoder.py conflicts, it regenerates it instead of
 # resolving it by hand; an upstream file that the fork removes stays removed. Then it runs ruff, mypy and pytest
@@ -66,8 +66,8 @@ regenerate_encoder() {
     git add "$ENCODER"
 }
 
-# Keep deleted the upstream files that a fork commit deletes (tests/test_brain.py, tests/test_activity.py and
-# tests/tools/test_resources.py, see FORK.md), when upstream changed them: a modify/delete conflict.
+# Keep deleted the upstream files that a fork commit deletes (tests/tools/test_resources.py, see FORK.md), when
+# upstream changed them: a modify/delete conflict.
 resolve_removed() {
     local f
     for f in $(git status --porcelain | sed -n 's/^UD //p'); do
@@ -140,9 +140,10 @@ publish_hint() {
     echo "Checks passed on $BRANCH. Try it on the robot, then publish it:"
     echo
     echo "  git push origin refs/tags/$TAG"
-    echo "  git push --force-with-lease=master:$BASE_SHA origin $BRANCH:master"
+    echo "  git push origin $NEW_UPSTREAM:refs/heads/master"
+    echo "  git push --force-with-lease=feat/cozmonaute:$BASE_SHA origin $BRANCH:feat/cozmonaute"
     echo
-    echo "Then bump the Cozmonaute submodule third_party/pycozmo to the new master."
+    echo "Then bump the Cozmonaute submodule third_party/pycozmo to the new feat/cozmonaute."
 }
 
 finish() {
@@ -219,14 +220,14 @@ start() {
     fi
 
     date=$(date +%Y-%m-%d)
-    tag="archive/master-$date-$(git rev-parse --short=7 "$base_sha")"
+    tag="archive/cozmonaute-$date-$(git rev-parse --short=7 "$base_sha")"
     branch="sync/zayfod-$date"
     n=2
     while git show-ref --quiet --verify "refs/heads/$branch"; do
         branch="sync/zayfod-$date-$n"
         n=$((n + 1))
     done
-    git show-ref --quiet --verify "refs/tags/$tag" || git tag -a -m "Fork master before the sync of $date" "$tag" "$base_sha"
+    git show-ref --quiet --verify "refs/tags/$tag" || git tag -a -m "feat/cozmonaute before the sync of $date" "$tag" "$base_sha"
     echo "Archived $base as tag $tag (pushed later, with the result)."
     git switch --quiet -c "$branch" "$base_sha"
     cat > "$STATE" <<STATE_EOF
@@ -259,13 +260,13 @@ case "${1:-}" in
         checks
         ;;
     -n|--dry-run)
-        start 1 "${2:-origin/master}"
+        start 1 "${2:-origin/feat/cozmonaute}"
         ;;
     -*)
         usage >&2
         exit 2
         ;;
     *)
-        start 0 "${1:-origin/master}"
+        start 0 "${1:-origin/feat/cozmonaute}"
         ;;
 esac
