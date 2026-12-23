@@ -21,6 +21,11 @@ Unreleased
     unlike in upstream. The behaviors that drive use leases, check the robot state and the known table edges first, and
     stop when they are interrupted; no behavior plays wheel keyframes. A reaction to a cliff, a pickup or a fall is
     never disabled by a running behavior.
+- Merged upstream PyCozmo up to f77b84d (#94, #148, #149): `Client.play_anim()` and `play_anim_group()` now play the
+    sound of animations, also in the behaviors and the MCP server. Set `Client.anim_audio_mixer` to None to mute them.
+    `pycozmo.anim_audio` is now upstream's module. The fork's `AnimAudioRenderer`, which also applies the settings of
+    the sound banks, moved to `pycozmo.wwise_audio`. `Client` uses it, and falls back to upstream's `AnimAudioMixer`
+    if it cannot load the sound banks or finds no event in them. Without the WWise Vorbis codebooks, animations play without these sounds.
 - Fixed `Dispatcher.wait_for()` leaving its handler registered after a timeout.
 - WEM audio is decoded by the built-in decoder of `pycozmo.audiokinetic` instead of an external vgmstream-cli:
     `audio.load_wem()`, `Client.play_wem()`, the animation sound renderer and the validation tool's sound test.
@@ -297,6 +302,11 @@ Unreleased
 - Added off-line animation rendering: pycozmo.anim_renderer turns animation clips into per-frame display,
     head, lift and backpack light states, and pycozmo_render renders them to MP4 or GIF without a robot
     (thanks to MarkDrei).
+- Added animation sound: audiokinetic.resolver.EventResolver resolves the WWise events of animation audio keyframes to
+    WEM files, and anim_audio.AnimAudioMixer mixes a clip's sounds into one track at the robot's sample rate.
+    SoundBankReader now reads containers and parent IDs (thanks to MarkDrei).
+- Animations play with their sound. Client.load_anims() loads Cozmo's soundbanks, and Client.play_anim() mixes
+    the clip's sounds and sends them with its frames. Added audio.encode_pcm() and util.get_cozmo_sound_dir().
 
 v0.10.0 (Dec 21, 2026)
 ----------------------
