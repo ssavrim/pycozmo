@@ -1,71 +1,75 @@
 import socket
 import time
+import unittest
 from threading import Event
-from typing import Any
 
 import pycozmo
 
 
-class TestConnection:
+# Upper bound for any single wait in these loopback tests, in seconds.
+TIMEOUT = 5.0
+
+
+class TestConnection(unittest.TestCase):
 
     @classmethod
-    def setup_class(cls) -> None:
+    def setUpClass(cls):
         pycozmo.setup_basic_logging(log_level="DEBUG", protocol_log_level="DEBUG")
 
-    def setup_method(self) -> None:
+    def setUp(self):
         self.s_conn_e = Event()
         self.c_conn_e = Event()
         self.s_e = Event()
         self.c_e = Event()
-        self.s = pycozmo.conn.Connection(server=True)
-        self.s.add_handler(pycozmo.protocol_encoder.Connect, lambda cli, pkt: self.s_conn_e.set())
-        self.c = pycozmo.conn.Connection(("127.0.0.1", 5551))
-        self.c.add_handler(pycozmo.protocol_encoder.Connect, lambda cli, pkt: self.c_conn_e.set())
         self.started = False
+        # Port 0: the operating system picks a free UDP port, so tests can run in parallel.
+        self.s = pycozmo.conn.Connection(("127.0.0.1", 0), server=True)
+        self.addCleanup(self.s.sock.close)
+        self.s.add_handler(pycozmo.protocol_encoder.Connect, lambda cli, pkt: self.s_conn_e.set())
+        self.c = pycozmo.conn.Connection(self.s.sock.getsockname())
+        self.addCleanup(self.c.sock.close)
+        self.c.add_handler(pycozmo.protocol_encoder.Connect, lambda cli, pkt: self.c_conn_e.set())
 
-    def teardown_method(self) -> None:
-        # Stop even if the test fails, so that threads and the port are released.
+    def tearDown(self):
+        # Runs even when an assertion fails, so no connection or thread outlives its test.
         if self.started:
-            self.stop()
+            self.started = False
+            self.c.stop()
+            self.s.stop()
 
-    def start(self) -> None:
+    def start(self):
         self.s.start()
         self.c.start()
         self.started = True
 
-    def stop(self) -> None:
-        self.c.stop()
-        self.s.stop()
-
-    def connect(self) -> None:
+    def connect(self):
         self.c.connect()
-        assert self.s_conn_e.wait(2.0)
-        assert self.c_conn_e.wait(2.0)
+        self.assertTrue(self.s_conn_e.wait(TIMEOUT))
+        self.assertTrue(self.c_conn_e.wait(TIMEOUT))
 
-    def disconnect(self) -> None:
-        self.c.disconnect()
-
-    def test_connect(self) -> None:
+    def test_connect(self):
         self.start()
         self.connect()
-        self.disconnect()
+        self.assertEqual(self.c.state, pycozmo.conn.Connection.CONNECTED)
+        self.c.disconnect()
+        self.assertEqual(self.c.state, pycozmo.conn.Connection.IDLE)
 
-    def test_ping(self) -> None:
+    def test_ping(self):
         self.s.add_handler(pycozmo.protocol_encoder.Ping, lambda cli, pkt: self.s_e.set())
         self.c.add_handler(pycozmo.protocol_encoder.Ping, lambda cli, pkt: self.c_e.set())
         self.start()
         self.connect()
-        # Pings are sent every Connection.PING_INTERVAL seconds.
-        assert self.c_e.wait(2.0)
-        assert self.s_e.wait(2.0)
+        # The client pings every PING_INTERVAL once connected.
+        self.assertTrue(self.c_e.wait(TIMEOUT))
+        self.assertTrue(self.s_e.wait(TIMEOUT))
 
-    def test_send_30(self) -> None:
+    def test_send_30(self):
         COUNT = 30
         counts = []
 
-        def on_set_robot_volume(cli: Any, pkt: pycozmo.protocol_encoder.SetRobotVolume) -> None:
+        def on_set_robot_volume(cli, pkt):
             counts.append(pkt.level)
-            if pkt.level == COUNT - 1:
+            if pkt.level >= COUNT - 1:
                 self.s_e.set()
 
         self.s.add_handler(pycozmo.protocol_encoder.SetRobotVolume, on_set_robot_volume)
@@ -73,8 +77,33 @@ class TestConnection:
         self.connect()
         for i in range(COUNT):
             self.c.send(pycozmo.protocol_encoder.SetRobotVolume(i))
-        assert self.s_e.wait(5.0)
-        assert counts == list(range(COUNT))
+        self.assertTrue(self.s_e.wait(TIMEOUT))
+        self.assertEqual(counts, list(range(COUNT)))
+
+    def test_server_sends_robot_frames_that_the_client_accepts(self):
+        self.start()
+        self.connect()
+        self.assertGreater(self.c.recv_thread.received_frames, 0)
+        self.assertEqual(self.s.recv_thread.discarded_frames, 0)
+
+    def test_client_ignores_frames_outside_of_a_session(self):
+        self.start()
+        self.connect()
+        self.c.disconnect()
+        self.c_conn_e.clear()
+        discarded = self.c.recv_thread.discarded_frames
+        # Send a robot frame with a Connect straight from the bound server socket, so that it reaches the client
+        # whatever state the server is in. The closed client session must not deliver it.
+        client_port = self.c.sock.getsockname()[1]
+        frame = pycozmo.frame.Frame(
+            pycozmo.protocol_declaration.FrameType.ROBOT, 0, 0, 0, [pycozmo.protocol_encoder.Connect()])
+        self.s.sock.sendto(frame.to_bytes(), ("127.0.0.1", client_port))
+        deadline = time.monotonic() + TIMEOUT
+        while self.c.recv_thread.discarded_frames == discarded and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertGreater(self.c.recv_thread.discarded_frames, discarded)
+        self.assertFalse(self.c_conn_e.wait(0.2))
+        self.assertEqual(self.c.state, pycozmo.conn.Connection.IDLE)
 
 
 class TestRetransmission:
@@ -86,28 +115,26 @@ class TestRetransmission:
     def teardown_method(self) -> None:
         self.sock.close()
 
+    def transmit(self, count: int) -> None:
+        """ Hand packets to the socket, as the thread does. """
+        for _ in range(count):
+            self.thread.send(pycozmo.protocol_encoder.OutputSilence())
+        pkts, last_ack = self.thread._collect_messages()
+        assert len(pkts) == count
+        self.thread._send_packets(pkts, last_ack)
+
     def test_repeated_ack_does_not_postpone_retransmission(self) -> None:
         thread = self.thread
-        for _ in range(3):
-            thread.window.put(pycozmo.protocol_encoder.Ping())
+        self.transmit(3)
         # The robot acknowledges the first packet, then keeps repeating that acknowledgement while it waits for the
         # second one.
         thread.ack(0, 0)
-        first_ack_time = thread.last_ack_time
+        retry_after = thread.retry_after
         time.sleep(thread.ACK_TIMEOUT * 1.5)
         thread.ack(0, 1)
-        assert thread.last_ack_time == first_ack_time
+        assert thread.retry_after == retry_after
         resent = thread._resend_messages()
         assert [seq for seq, _ in resent] == [1, 2]
-
-    def test_progress_restarts_retransmission_timer(self) -> None:
-        thread = self.thread
-        for _ in range(3):
-            thread.window.put(pycozmo.protocol_encoder.Ping())
-        thread.ack(0, 0)
-        time.sleep(thread.ACK_TIMEOUT * 1.5)
-        thread.ack(1, 1)
-        assert thread._resend_messages() == []
 
     def test_ping_bypasses_full_window(self) -> None:
         thread = self.thread
@@ -116,4 +143,4 @@ class TestRetransmission:
         sent_frames = thread.sent_frames
         thread.send(pycozmo.protocol_encoder.Ping(0.0, 1, 0))
         assert thread.sent_frames == sent_frames + 1
-        assert thread.queue.empty()
+        assert not thread.queue

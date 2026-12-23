@@ -58,6 +58,8 @@ class Client(event.Dispatcher):
         super().__init__()
         # Whether to automatically initialize the robot when connection is established.
         self.auto_initialize = bool(auto_initialize)
+        self._robot_found = Event()
+        self._robot_ready = Event()
 
         self.conn = conn.Connection(robot_addr, protocol_log_messages)
         self.conn.add_child_dispatcher(self)
@@ -154,11 +156,15 @@ class Client(event.Dispatcher):
     def connect(self) -> None:
         """ Start connecting to the robot. Use wait_for_robot() to wait for the connection. """
         logger.debug("Connecting...")
+        self._robot_found.clear()
+        self._robot_ready.clear()
         self.conn.connect()
 
     def disconnect(self) -> None:
         """ Disconnect from the robot. """
         logger.debug("Disconnecting...")
+        self._robot_found.clear()
+        self._robot_ready.clear()
         self.conn.disconnect()
 
     def _enable_robot(self) -> None:
@@ -184,6 +190,7 @@ class Client(event.Dispatcher):
 
         self.anim_controller.start()
 
+        self._robot_ready.set()
         self.dispatch(event.EvtRobotReady, self)
 
     def _on_hardware_info(self, cli: Any, pkt: protocol_encoder.HardwareInfo) -> None:
@@ -212,21 +219,19 @@ class Client(event.Dispatcher):
                     pkt.serial_number, pkt.body_hw_version, pkt.body_color.value)
         if self.auto_initialize:
             self._initialize_robot()
+        self._robot_found.set()
         self.dispatch(event.EvtRobotFound, self)
 
     def wait_for_robot(self, timeout: float = 5.0) -> None:
-        """ Wait for the robot to connect. Raises ConnectionTimeout after timeout seconds. """
-        if not self.robot_fw_sig:
-            try:
-                self.wait_for(event.EvtRobotFound, timeout=timeout)
-            except exception.Timeout as e:
-                raise exception.ConnectionTimeout("Failed to connect to Cozmo.") from e
+        """Wait for initialization, including events that arrived before this call.
 
-        if not self.serial_number:
-            try:
-                self.wait_for(event.EvtRobotReady, timeout=timeout)
-            except exception.Timeout as e:
-                raise exception.ConnectionTimeout("Failed to initialize Cozmo.") from e
+        With automatic initialization disabled, wait for body information instead.
+        The timeout applies to the complete wait.
+        """
+        ready = self._robot_ready if self.auto_initialize else self._robot_found
+        if not ready.wait(timeout):
+            message = "Failed to initialize Cozmo." if self.auto_initialize else "Failed to connect to Cozmo."
+            raise exception.ConnectionTimeout(message)
 
     def _reset_partial_state(self) -> None:
         self._partial_image_timestamp: int | None = None

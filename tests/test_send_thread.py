@@ -45,7 +45,7 @@ class TestSendThread:
         with caplog.at_level(logging.ERROR, logger="pycozmo.general"):
             sender.run()
         errors = [record for record in caplog.records if record.levelno == logging.ERROR]
-        assert "Failed to send packets SetHeadLight (seq 0)." in errors[0].getMessage()
+        assert "Send thread failure (1 so far)." in errors[0].getMessage()
         assert "Test error." in caplog.text
 
     def test_full_window_waits_for_acknowledgement(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -53,16 +53,21 @@ class TestSendThread:
         sender = SendThread(Mock(), ("127.0.0.1", 5551))
         while not sender.window.is_full():
             sender.window.put(protocol_encoder.OutputSilence())
+        # Only packets that were handed to the socket can be acknowledged.
+        sender.transmitted_seq = sender.window.next_seq
         start = time.perf_counter()
         assert sender._collect_messages() == ([], 0)
         assert time.perf_counter() - start >= 0.04
 
-        # An acknowledgement ends the wait early.
+        # An acknowledgement frees space for a queued packet, which ends the wait early. The last slot of the window is
+        # kept for a stop, so two packets have to be acknowledged.
+        sender.send(protocol_encoder.SetHeadLight(enable=True))
         monkeypatch.setattr(SendThread, "COLLECT_INTERVAL", 30.0)
-        timer = threading.Timer(0.1, sender.ack, (0, 0))
+        timer = threading.Timer(0.1, sender.ack, (1, 0))
         timer.start()
         start = time.perf_counter()
-        sender._collect_messages()
+        pkts, _ = sender._collect_messages()
+        assert [type(pkt) for _, pkt in pkts] == [protocol_encoder.SetHeadLight]
         assert time.perf_counter() - start < 15.0
         timer.join()
 
