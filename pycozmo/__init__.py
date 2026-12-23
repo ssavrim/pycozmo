@@ -39,6 +39,7 @@ from . import procedural_face
 from . import activity
 from . import behavior
 from . import emotions
+from . import cube_lights
 from . import brain
 from . import audiokinetic
 from . import expressions

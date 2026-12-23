@@ -36,6 +36,7 @@ What the tool needs:
 | Goal | Files |
 | --- | --- |
 | Animations, configuration, sound banks | the OBB `main.1204.com.anki.cozmo.obb` (alone, or in an XAPK, or with the APK) |
+| Marker recognition (`pycozmo.markers`) | the APK, which holds the engine library; an OBB alone does not |
 
 Ways to get them, none of which needs a phone on the user's desk:
 
