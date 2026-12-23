@@ -134,6 +134,7 @@ class RobotOrientation(enum.Enum):
     ON_FACE = 2
     ON_LEFT_SIDE = 3
     ON_RIGHT_SIDE = 4
+    UPSIDE_DOWN = 5  # Fork: see pycozmo/client/robot_state.py.
 
 
 class LiftPosition(object):

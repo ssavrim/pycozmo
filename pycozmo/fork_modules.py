@@ -8,8 +8,10 @@ Modules that the fork adds to PyCozmo, imported with the package so that ``pycoz
 """
 
 from . import resources
+from . import sensors
 
 
 __all__ = [
     "resources",
+    "sensors",
 ]
