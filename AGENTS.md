@@ -1,5 +1,6 @@
 AGENTS.md
 =========
+**Fork:** this is the ssavrim fork of PyCozmo. Also follow [AGENTS-fork.md](AGENTS-fork.md), which takes precedence.
 
 Guidance for coding agents working on PyCozmo. See also [CONTRIBUTING.md](CONTRIBUTING.md).
 

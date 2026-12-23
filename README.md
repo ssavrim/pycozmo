@@ -1,6 +1,7 @@
 
 PyCozmo
 =======
+**This is the ssavrim fork of PyCozmo:** see [FORK.md](FORK.md) for what it adds and [docs/fork.md](docs/fork.md) for how to use it.
 
 `PyCozmo` is a pure-Python communication library, alternative SDK, and application for the
 [Cozmo robot](https://www.digitaldreamlabs.com/pages/cozmo) . It allows controlling a Cozmo robot directly, without
