@@ -116,7 +116,7 @@ class AnimationLibrary:
     def __init__(self, root: PathLike, *, rng: Optional[random.Random] = None,
                  clock: Callable[[], float] = time.monotonic, audio: Any = None) -> None:
         self.root = pathlib.Path(root)
-        #: ``anim_audio.AnimAudioRenderer`` used by ``preprocess()``, see ``enable_audio()``.
+        #: ``wwise_audio.AnimAudioRenderer`` used by ``preprocess()``, see ``enable_audio()``.
         self.audio = audio
         self.rng = rng or random.Random()
         self.clock = clock
@@ -176,9 +176,9 @@ class AnimationLibrary:
         Keyword arguments go to ``AnimAudioRenderer``. WWise Vorbis media need the codebooks that
         ``pycozmo_resources download`` fetches.
         """
-        from . import anim_audio
+        from . import wwise_audio
         kwargs.setdefault("rng", self.rng)
-        self.audio = anim_audio.AnimAudioRenderer.from_audio_dir(self.audio_dir(), **kwargs)
+        self.audio = wwise_audio.AnimAudioRenderer.from_audio_dir(self.audio_dir(), **kwargs)
         return self.audio
 
     # Groups and triggers

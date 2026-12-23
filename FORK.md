@@ -16,6 +16,8 @@ Where the fork differs from upstream on purpose:
 - CI runs all 15 combinations of system and Python version. The ruleset of `master` requires the Linux and Windows
   ones, `docs` and `package` by name, so renaming a job blocks merges. The macOS ones are not required: GitHub often
   has no macOS runner free.
+- `pycozmo.wwise_audio` makes the sound of animations with the settings of the sound banks. `pycozmo.anim_audio` is
+  upstream's simpler engine, kept unchanged as the fallback; playback in `Client` is upstream's too.
 - `pycozmo.face_vision` detects and recognizes faces; `pycozmo.vision` is upstream's motion detection.
 
 ## Keeping up with zayfod

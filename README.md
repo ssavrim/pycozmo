@@ -101,7 +101,8 @@ On-board functions (see [docs/functions.md](docs/functions.md) for details):
 
 Off-board functions (see [docs/offboard_functions.md](docs/offboard_functions.md) for details):
 - [x] Procedural face generation
-- [x] Cozmo animations from FlatBuffers .bin files (frame timing verified on a robot; audio events and some tracks are not played)
+- [x] Cozmo animations from FlatBuffers .bin files (frame timing verified on a robot; some tracks are not played)
+- [x] Animation sound
 - [ ] Personality engine - partial, work in progress
 - [ ] Cozmo behaviors - partial, work in progress
 - [x] Motion detection
@@ -324,8 +325,9 @@ cli.play_anim(name, allowed_types=(anim_encoder.AnimProceduralFace,
 ```
 
 WWise `.wem` audio can be played with `cli.play_wem(path)`. PyCozmo decodes it itself; WWise Vorbis needs the
-codebooks that `pycozmo_resources download` fetches. The default decoded duration limit is 60 seconds. To play
-original animations with their sound, enable it on the animation library:
+codebooks that `pycozmo_resources download` fetches. The default decoded duration limit is 60 seconds.
+`cli.play_anim(name)` plays original animations with their sound, using the volumes, loops and other settings of the
+sound banks; set `cli.anim_audio_mixer = None` to mute them. To play clips of the animation library with sound, use:
 
 ```python
 from pycozmo import anim_library

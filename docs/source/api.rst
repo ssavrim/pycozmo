@@ -7,6 +7,7 @@ pycozmo package
 
     pycozmo.audiokinetic.chunk
     pycozmo.audiokinetic.exception
+    pycozmo.audiokinetic.resolver
     pycozmo.audiokinetic.soundbank
     pycozmo.audiokinetic.soundbanksinfo
     pycozmo.audiokinetic.vorbis
@@ -25,6 +26,7 @@ pycozmo package
     pycozmo.expressions.expressions
     pycozmo.activity
     pycozmo.anim
+    pycozmo.anim_audio
     pycozmo.anim_controller
     pycozmo.anim_encoder
     pycozmo.anim_renderer
@@ -60,4 +62,5 @@ pycozmo package
     pycozmo.speech_capture
     pycozmo.util
     pycozmo.vision
+    pycozmo.wwise_audio
     pycozmo.window

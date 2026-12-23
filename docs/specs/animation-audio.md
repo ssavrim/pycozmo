@@ -1,6 +1,6 @@
 # Sound of animations
 
-Specification of the playback of `RobotAudio` keyframes. Implemented by `pycozmo.anim_audio`;
+Specification of the playback of `RobotAudio` keyframes. Implemented by `pycozmo.wwise_audio` (fork);
 sound banks are read as described in `wwise-banks.md`.
 
 ## RobotAudio keyframe
@@ -76,7 +76,20 @@ uniform draw in `[min, max]` to the property of the object that has them.
   `round(i × 1000 / 30)` ms of the clip; silent frames are not sent.
 - Source plugins (generated sounds without media) are not rendered; this is logged.
 
+## Resources
+
+The banks and media are searched for in the audio directory and all its subdirectories: the original
+resources have banks in `cozmo_resources/sound/AudioAssets` and `AudioAssets/English(US)`. An event
+that is in no bank is reported once with a warning.
+
 ## Integration
+
+`Client.play_anim()` and `play_anim_group()` play clips with their sound, unless `allowed_types`
+excludes `AnimRobotAudio`. `Client.load_anims()` creates an `AnimAudioRenderer` for them. Sounds that
+it cannot read, e.g. without the codebooks, are left out with a warning. If it cannot load the sound
+banks, or finds no event in them, upstream's `anim_audio.AnimAudioMixer` replaces it: it picks among the sounds of an event at random and ignores the weights, sequences, volumes,
+pitch, filters, loops, stops and seeks above. Both have the same `mix()`, so
+`cli.anim_audio_mixer` accepts either; `None` plays clips without sound.
 
 `PreprocessedClip.from_anim_clip(clip, audio=renderer)` adds the `OutputAudio` packets to the
 clip, unless `allowed_types` excludes `AnimRobotAudio`. `AnimationLibrary.enable_audio()` creates

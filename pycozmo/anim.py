@@ -152,7 +152,7 @@ class PreprocessedClip(object):
         ``face_anim_dir`` contains face animation frames (``faceAnimations`` of the
         standard resources by default). While a face animation plays, it replaces
         procedural faces.
-        ``audio`` is an ``anim_audio.AnimAudioRenderer``; without it, RobotAudio keyframes
+        ``audio`` is an ``wwise_audio.AnimAudioRenderer``; without it, RobotAudio keyframes
         are not played.
         """
         keyframes: dict[int, list[protocol_encoder.Packet]] = defaultdict(list)

@@ -50,7 +50,29 @@ On the 2,214 WEM files of the application 3.4.0, it gives the same samples as vg
 rounds where PyCozmo truncates). vgmstream's command line repeats the 42 files that have a loop region (twice, then a
 10 s fade); PyCozmo decodes each file once, and the animation sound renderer repeats the loop region itself.
 
+### From events to sound files
+
+Animation audio keyframes refer to WWise events by ID, with a probability for each, and a volume. An event's play
+actions refer to sounds or containers in the soundbanks' `HIRC` chunk. Containers don't list their children; each sound
+or container names its parent in its node base parameters, also across soundbanks. A sound refers to a WEM file, either
+a file of its own in `cozmo_resources/sound` or one embedded in a soundbank's `DATA` chunk.
+
+`pycozmo.audiokinetic.resolver.EventResolver` follows this hierarchy. Random/sequence and switch containers play one
+of their children, and layer containers play all of them together. WWise picks by container settings and game state,
+which are not modelled: callers pick at random. 357 of the 380 events used by the stock animations resolve.
+
+`pycozmo.anim_audio.AnimAudioMixer` picks events and alternatives at random, decodes the sounds, resamples them to
+22,320 Hz and mixes them at their trigger times. Each 744-sample block of the result belongs to one animation frame.
+No external decoder is needed, but most sounds need the downloaded WWise Vorbis codebooks.
+
+In this fork, `Client` uses `pycozmo.wwise_audio.AnimAudioRenderer` instead, which also models the container settings
+(see `docs/specs/animation-audio.md`), and falls back to `AnimAudioMixer` if it cannot load the
+soundbanks.
+
 ## Playback
+
+`Client.play_anim()` mixes the clip's sounds each time it plays it, so random picks differ, and sends one
+`OutputAudio` packet with each animation frame. The animation lasts until its sound ends.
 
 Audio is sent only while animations are enabled. While they are disabled, queued audio is kept.
 

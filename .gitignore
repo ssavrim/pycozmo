@@ -46,3 +46,5 @@ AudioAssets.zip
 
 # Default report of pycozmo.tools.validate.
 /robot-validation-report.json
+
+/.vscode/

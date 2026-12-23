@@ -113,7 +113,7 @@ warn_unreachable = false
 # new code, and remove a module once it is annotated.
 module = [
     "pycozmo.tools.markers_eval", "pycozmo.tools.validate",
-    "tests.test_activity", "tests.test_anim_audio", "tests.test_anim_library", "tests.test_anim_protocol",
+    "tests.test_activity", "tests.test_anim_library", "tests.test_anim_protocol",
     "tests.test_backpack_lights", "tests.test_brain", "tests.test_companion", "tests.test_conn", "tests.test_cube_api",
     "tests.test_cube_lights", "tests.test_docking_messages", "tests.test_edges", "tests.test_face_registry",
     "tests.test_face_vision", "tests.test_frame_decoding", "tests.test_lights", "tests.test_markers",
@@ -121,7 +121,7 @@ module = [
     "tests.test_protocol_reference", "tests.test_reaction_triggers", "tests.test_regressions", "tests.test_resources",
     "tests.test_retransmit", "tests.test_sensors", "tests.test_speech", "tests.test_speech_capture",
     "tests.test_stop_transport", "tests.test_transport_session", "tests.test_update_tool",
-    "tests.test_validation_tool",
+    "tests.test_validation_tool", "tests.test_wwise_audio",
 ]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false

@@ -9,6 +9,7 @@ from threading import Event, Lock, RLock, Timer, current_thread
 from typing import TYPE_CHECKING, Any
 import json
 import math
+import struct
 import time
 import io
 
@@ -33,10 +34,14 @@ from . import image_encoder
 from . import anim
 from . import anim_encoder
 from . import sensors
+from . import anim_audio
+from . import wwise_audio
 from . import audio
 from . import anim_controller
 from . import robot_debug
 from . import edges
+from .audiokinetic import hierarchy
+from .audiokinetic import resolver
 
 if TYPE_CHECKING:
     from .behavior import Behavior
@@ -178,6 +183,9 @@ class Client(event.Dispatcher):
         self._current_anim_id: int | None = None
         self.animation_groups: dict[str, anim.AnimationGroup] = {}
         self._anim_cooldowns: dict[str, float] = {}   # clip name -> end of cooldown (time.monotonic)
+        # Mixes animation sound. Created by load_anims(), if Cozmo's sound resources are available. Set it to None to
+        # play animations without sound.
+        self.anim_audio_mixer: anim_audio.AnimAudioMixer | wwise_audio.AnimAudioRenderer | None = None
 
     def start(self) -> None:
         """ Start the connection and animation threads. """
@@ -1009,7 +1017,9 @@ class Client(event.Dispatcher):
 
         logger.debug("Loaded {} in {:.02f} s.".format(fspec, time.perf_counter() - start_time))
 
-    def play_anim_ppclip(self, ppclip: anim.PreprocessedClip, *, supervised: bool = False) -> None:
+    def play_anim_ppclip(self, ppclip: anim.PreprocessedClip,
+                         audio_pkts: list[protocol_encoder.OutputAudio] | None = None, *,
+                         supervised: bool = False) -> None:
         """
         Play a prepared clip of up to 30 seconds, including any supplied wheel keyframes.
 
@@ -1019,7 +1029,11 @@ class Client(event.Dispatcher):
         With supervised=True those checks are skipped, for movements that need an unsafe state, such as turning
         the robot back on its tracks. The caller must then watch the robot and call cancel_anim() or
         stop_all_motors() itself. The length limit, the playback timeout and the final wheel stop still apply.
+
+        audio_pkts are the sound, one packet per animation frame from the start of the clip. The animation is extended
+        until the sound ends. A sound longer than the length limit is cut.
         """
+        audio_pkts = audio_pkts or []
         # Send frames to the animation controller, one per 1/30 s. Keyframes whose trigger
         # times fall in the same frame share it: a frame per keyframe stretched the animation
         # and put silent frames between consecutive audio frames (choppy sound).
@@ -1027,7 +1041,8 @@ class Client(event.Dispatcher):
         if not all(isinstance(at, int) for at in ppclip.keyframes):
             raise ValueError("Animation keyframe times must be integer milliseconds.")
         times = sorted(ppclip.keyframes)
-        start = times[0] if times else 0
+        # The sound starts at the start of the clip, which can come before its first keyframe.
+        start = times[0] if times and not audio_pkts else 0
         max_seconds = anim_controller.AnimationController.MAX_ANIMATION_SECONDS
         if times and times[-1] - start >= max_seconds * 1000:
             raise ValueError(f"Animation exceeds {max_seconds:g} seconds.")
@@ -1049,8 +1064,8 @@ class Client(event.Dispatcher):
         if num_frames + 2 > min(max_seconds * robot.FRAME_RATE, anim_controller.AnimationQueue.MAXLEN):
             raise ValueError(f"Animation exceeds the {max_seconds:g}-second playback limit.")
 
-        # Let the last keyframes finish before ending the animation: the end of the clip can come after its last
-        # keyframe starts (e.g. a final TurnToRecordedHeading).
+        # Let the last keyframes and the sound finish before ending the animation: the end of the clip can come after
+        # its last keyframe starts (e.g. a final TurnToRecordedHeading).
         tail_ms = getattr(ppclip, "duration_ms", 0) - (times[-1] if times else 0)
         tail_frames = 0
         elapsed_ms = 33
@@ -1059,6 +1074,9 @@ class Client(event.Dispatcher):
             elapsed_ms += 33
         if num_frames + tail_frames + 2 > min(max_seconds * robot.FRAME_RATE, anim_controller.AnimationQueue.MAXLEN):
             raise ValueError(f"Animation exceeds the {max_seconds:g}-second playback limit.")
+        max_frames = int(min(max_seconds * robot.FRAME_RATE, anim_controller.AnimationQueue.MAXLEN)) - 2
+        audio_pkts = audio_pkts[:max_frames]
+        tail_frames = max(tail_frames, len(audio_pkts) - num_frames)
 
         moves_wheels = False
         playback_frames = num_frames + tail_frames + 2
@@ -1086,9 +1104,10 @@ class Client(event.Dispatcher):
             self.anim_controller.play_anim_frame(None, None, (start_pkt,))
             for index in range(num_frames):
                 audio_pkt, image_pkt, pkts = frames.get(index, (None, None, {}))
+                audio_pkt = audio_pkt or Client._get_audio_pkt(audio_pkts, index)
                 self.anim_controller.play_anim_frame(audio_pkt, image_pkt, list(pkts.values()))
-            for _ in range(tail_frames):
-                self.anim_controller.play_anim_frame(None, None, None)
+            for index in range(num_frames, num_frames + tail_frames):
+                self.anim_controller.play_anim_frame(Client._get_audio_pkt(audio_pkts, index), None, None)
             end_packets: list[protocol_encoder.Packet] = []
             if moves_wheels:
                 end_packets.append(protocol_encoder.AnimBody(speed=0, radius_mm=anim.BODY_STRAIGHT_RADIUS_MM))
@@ -1112,7 +1131,21 @@ class Client(event.Dispatcher):
             if name not in self._ppclips:
                 self._ppclips[name] = anim.PreprocessedClip.from_anim_clip(self._clips[name])
             ppclip = self._ppclips[name]
-        self.play_anim_ppclip(ppclip)
+        # As for the other tracks, the sound only plays when it is not filtered out.
+        with_audio = allowed_types is None or anim_encoder.AnimRobotAudio in tuple(allowed_types)
+        self.play_anim_ppclip(ppclip, self._mix_anim_audio(self._clips[name]) if with_audio else None)
+
+    @staticmethod
+    def _get_audio_pkt(audio_pkts: list[protocol_encoder.OutputAudio],
+                       frame: int) -> protocol_encoder.OutputAudio | None:
+        return audio_pkts[frame] if frame < len(audio_pkts) else None
+
+    def _mix_anim_audio(self, clip: anim_encoder.AnimClip) -> list[protocol_encoder.OutputAudio]:
+        """ Mix the sound of an animation clip. Each play picks its sounds at random, like Cozmo does. """
+        if not self.anim_audio_mixer:
+            return []
+        track = self.anim_audio_mixer.mix(clip)
+        return audio.encode_pcm(track) if track.any() else []
 
     def cancel_anim(self) -> None:
         """ Cancel the animation that is playing. """
@@ -1153,6 +1186,37 @@ class Client(event.Dispatcher):
         self._clips = {}
         self._ppclips = {}
         self.animation_groups = groups
+        if standard_assets:
+            self._load_anim_audio()
+
+    def _load_anim_audio(self) -> None:
+        """
+        Create the mixer of animation sound, if Cozmo's sound resources are available.
+
+        AnimAudioRenderer applies the settings of the sound banks. If it can't load them, AnimAudioMixer, which ignores
+        these settings, replaces it.
+        """
+        self.anim_audio_mixer = None
+        sound_dir = util.get_cozmo_sound_dir()
+        if not sound_dir.is_dir():
+            logger_animation.warning("Sound resources not found in {}. Animations play without sound.".format(
+                sound_dir))
+            return
+        try:
+            renderer = wwise_audio.AnimAudioRenderer.from_audio_dir(sound_dir)
+            if not any(isinstance(obj, hierarchy.Event) for obj in renderer.resolver.hierarchy.objects.values()):
+                raise exception.ResourcesNotFound("no sound events")
+            self.anim_audio_mixer = renderer
+            return
+        except (exception.PyCozmoException, struct.error, OSError, ValueError) as e:
+            logger_animation.warning("Failed to load the settings of the sound banks in {}: {!r}. Animations play "
+                                     "with basic sound.".format(sound_dir, e))
+        try:
+            self.anim_audio_mixer = anim_audio.AnimAudioMixer(resolver.EventResolver.load(sound_dir))
+        except (exception.PyCozmoException, AssertionError, struct.error, OSError, ValueError) as e:
+            # The sound bank reader asserts on unexpected values. Animations still play.
+            logger_animation.warning("Failed to load the sound resources in {}: {!r}. Animations play without "
+                                     "sound.".format(sound_dir, e))
 
     def get_anim_names(self) -> set[str]:
         """ Return the names of the loaded animations. """
