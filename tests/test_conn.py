@@ -86,17 +86,24 @@ class TestRetransmission:
     def teardown_method(self) -> None:
         self.sock.close()
 
+    def transmit(self, count: int) -> None:
+        """ Hand packets to the socket, as the thread does. """
+        for _ in range(count):
+            self.thread.send(pycozmo.protocol_encoder.OutputSilence())
+        pkts, last_ack = self.thread._collect_messages()
+        assert len(pkts) == count
+        self.thread._send_packets(pkts, last_ack)
+
     def test_repeated_ack_does_not_postpone_retransmission(self) -> None:
         thread = self.thread
-        for _ in range(3):
-            thread.window.put(pycozmo.protocol_encoder.Ping())
+        self.transmit(3)
         # The robot acknowledges the first packet, then keeps repeating that acknowledgement while it waits for the
         # second one.
         thread.ack(0, 0)
-        first_ack_time = thread.last_ack_time
+        retry_after = thread.retry_after
         time.sleep(thread.ACK_TIMEOUT * 1.5)
         thread.ack(0, 1)
-        assert thread.last_ack_time == first_ack_time
+        assert thread.retry_after == retry_after
         resent = thread._resend_messages()
         assert [seq for seq, _ in resent] == [1, 2]
 
@@ -116,4 +123,4 @@ class TestRetransmission:
         sent_frames = thread.sent_frames
         thread.send(pycozmo.protocol_encoder.Ping(0.0, 1, 0))
         assert thread.sent_frames == sent_frames + 1
-        assert thread.queue.empty()
+        assert not thread.queue
