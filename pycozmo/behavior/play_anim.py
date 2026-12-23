@@ -9,7 +9,7 @@ from typing import Any
 from .. import event
 from .. import client
 
-from .base import Behavior
+from .base import Behavior, WHEEL_FREE_TYPES
 
 
 __all__ = [
@@ -18,7 +18,9 @@ __all__ = [
 
 
 class BehaviorPlayAnim(Behavior):
-    """ Play a sequence of animation triggers. """
+    """ Play animation triggers without wheel tracks (Brain has no motion safety controller). """
+
+    ALLOWED_TYPES = WHEEL_FREE_TYPES
 
     def __init__(self, cli: client.Client, conf: Any):
         super().__init__(cli, conf)
@@ -32,7 +34,11 @@ class BehaviorPlayAnim(Behavior):
         if self.anim_triggers:
             anim_trigger = self.anim_triggers[self.current_trigger]
             self.current_trigger += 1
-            self.cli.play_anim_group(anim_trigger)
+            if self.cli.play_anim_group(anim_trigger, allowed_types=self.ALLOWED_TYPES) is not None:
+                return
+        # Finish before activation returns: a queued anonymous completion could cancel a later behavior.
+        # Brain activates under its reentrant lock, so its completion handler can deactivate us here.
+        self.cli.dispatch(event.EvtBehaviorDone, self.cli)
 
     def _on_animation_completed(self, cli: Any) -> None:
         # TODO: Support additional animation triggers.

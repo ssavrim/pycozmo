@@ -9,7 +9,7 @@ from typing import Any
 
 from pycozmo import event
 from pycozmo import robot
-from pycozmo.behavior import Behavior
+from pycozmo.behavior import WHEEL_FREE_TYPES, Behavior
 
 
 class FakeVision:
@@ -42,16 +42,21 @@ class FakeClient:
         self.anims: list[str] = []
         self.turns: list[float] = []
         self.drives: list[float] = []
+        self.stops = 0
+        self.motion_error: str | None = None
         self.robot_picked_up = False
         self.robot_on_charger = False
         self.cliff_data_raw: tuple[int, ...] = (0, 0, 0, 0)
         self.calibrations: list[tuple[bool, bool]] = []
         self.lift_heights: list[float] = []
 
-    def play_anim_group(self, name: str) -> None:
+    def play_anim_group(self, name: str, *, allowed_types: Any = None) -> str:
+        # Behaviors never play wheel keyframes.
+        assert allowed_types == WHEEL_FREE_TYPES
         self.anims.append(name)
         assert self.behavior is not None
         self.behavior.dispatch(event.EvtAnimationCompleted, self)
+        return name
 
     def set_head_angle(self, angle: float) -> None:
         pass
@@ -68,5 +73,14 @@ class FakeClient:
     def turn_in_place(self, angle: float) -> None:
         self.turns.append(angle)
 
-    def drive_straight(self, distance: float, speed: float) -> None:
-        self.drives.append(distance)
+    def _wheel_motion_error(self) -> str | None:
+        return self.motion_error
+
+    def drive_wheels(self, left: float, right: float, *, lease: float | None = None) -> None:
+        # A behavior never drives without a time limit.
+        assert lease is not None
+        assert left == right
+        self.drives.append(left)
+
+    def stop_all_motors(self) -> None:
+        self.stops += 1

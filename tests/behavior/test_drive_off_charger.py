@@ -1,5 +1,7 @@
 import threading
 
+import pytest
+
 from pycozmo.behavior import BehaviorDriveOffCharger
 
 from tests.behavior.fakes import FakeClient
@@ -12,9 +14,12 @@ class ChargerClient(FakeClient):
         super().__init__()
         self.robot_on_charger = True
         self.commands: list[str] = []
+        self.leases: list[float] = []
 
-    def drive_wheels(self, left: float, right: float) -> None:
+    def drive_wheels(self, left: float, right: float, *, lease: float | None = None) -> None:
+        assert lease is not None
         self.commands.append("drive")
+        self.leases.append(lease)
         threading.Timer(0.2, self.leave_charger).start()
 
     def leave_charger(self) -> None:
@@ -32,8 +37,9 @@ class TestDriveOffCharger:
         behavior.activate()
         assert cli.conn.done.wait(5.0)
         assert not cli.robot_on_charger
-        assert cli.commands == ["drive", "stop"]
-        assert cli.drives == [85.0]
+        # Off the charger, then 40 + 45 mm at 60 mm/s.
+        assert cli.commands == ["drive", "stop", "drive", "stop"]
+        assert cli.leases[1] == pytest.approx(85.0 / 60.0 + behavior.LEASE_MARGIN)
 
     def test_not_on_charger(self) -> None:
         cli = ChargerClient()
@@ -42,4 +48,3 @@ class TestDriveOffCharger:
         behavior.activate()
         assert cli.conn.done.wait(5.0)
         assert cli.commands == []
-        assert cli.drives == []
