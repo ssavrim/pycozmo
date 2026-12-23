@@ -1,0 +1,53 @@
+# Weekly check for new zayfod/pycozmo commits that the fork is not rebased on yet (see FORK.md).
+name: Upstream watch
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"   # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        fetch-depth: 0
+    - name: Compare with zayfod/master
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        TITLE: New zayfod commits to rebase on
+        # Title of the issue before the fork rebased on upstream instead of merging it.
+        OLD_TITLE: New zayfod commits to merge
+      run: |
+        git remote add zayfod https://github.com/zayfod/pycozmo.git
+        git fetch --quiet zayfod master
+        git fetch --quiet origin master
+        # REST only: some gh subcommands fail with a Projects (classic) GraphQL error.
+        number=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+          --jq ".[] | select(.pull_request == null and (.title == \"$TITLE\" or .title == \"$OLD_TITLE\")) | .number" \
+          | head -n 1)
+        if git merge-base --is-ancestor zayfod/master origin/master; then
+          echo "Up to date with zayfod."
+          if [ -n "$number" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$number/comments" -f body="master is rebased on zayfod/master."
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$number" -f state=closed
+          fi
+          exit 0
+        fi
+        {
+          echo "zayfod/master has commits that master is not rebased on yet:"
+          echo
+          git log --oneline --no-merges origin/master..zayfod/master | sed 's/^/- /'
+          echo
+          echo "Run \`scripts/sync-upstream.sh\` and follow FORK.md."
+        } > body.md
+        if [ -n "$number" ]; then
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$number" -f title="$TITLE" -F body=@body.md
+        else
+          gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$TITLE" -F body=@body.md
+        fi
