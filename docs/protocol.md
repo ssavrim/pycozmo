@@ -161,6 +161,7 @@ ID                 Min     Max      Name
 0x92	     	    13	    13		TurnToRecordedHeading         
 0x93	     	     3	     3		AnimHead                      
 0x94	     	     3	     3		AnimLift                      
+0x95	     	     1	     1		AnimEvent                     
 0x97	     	     4	   188	*	DisplayImage                  
 0x98	     	    10	    10		AnimBackpackLights            
 0x99	     	     4	     4		AnimBody                      
@@ -193,6 +194,7 @@ ID                 Min     Max      Name
 0xd0	     	    13	    13		ObjectConnectionState         
 0xd1	     	     3	     3		MotorCalibration              
 0xd2	     	    44	    44		FactoryFirmwareVersion        
+0xd5	     	     6	     6		AnimationEvent                
 0xd7	     	     9	     9		ObjectUpAxisChanged           
 0xd8	     	     2	     2		MotorAutoEnabled              
 0xdb	     	     1	     1		ButtonPressed                 

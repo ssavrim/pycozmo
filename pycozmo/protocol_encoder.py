@@ -108,6 +108,13 @@ class NvResult(enum.Enum):
     NV_CORRUPT = -9
 
 
+class AnimEventType(enum.Enum):
+    """ AnimEventType enumeration. """
+    DEVICE_AUDIO_TRIGGER = 0
+    ENERGY_DRAINCUBE_END = 1
+    TAPPED_BLOCK = 2
+
+
 class UpAxis(enum.Enum):
     """ Object axis that points up. """
     XNegative = 0
@@ -226,6 +233,53 @@ class MotorID(enum.Enum):
     MOTOR_RIGHT_WHEEL = 1
     MOTOR_LIFT = 2
     MOTOR_HEAD = 3
+
+
+class DockAction(enum.Enum):
+    """ DockAction enumeration. """
+    DA_PICKUP_LOW = 0
+    DA_PICKUP_HIGH = 1
+    DA_PLACE_HIGH = 2
+    DA_PLACE_LOW = 3
+    DA_PLACE_LOW_BLIND = 4
+    DA_ROLL_LOW = 5
+    DA_DEEP_ROLL_LOW = 6
+    DA_POST_DOCK_ROLL = 7
+    DA_FACE_PLANT = 8
+    DA_POP_A_WHEELIE = 9
+    DA_ALIGN = 10
+    DA_ALIGN_SPECIAL = 11
+    DA_RAMP_ASCEND = 12
+    DA_RAMP_DESCEND = 13
+    DA_CROSS_BRIDGE = 14
+
+
+class DockingMethod(enum.Enum):
+    """ DockingMethod enumeration. """
+    BLIND_DOCKING = 0
+    TRACKER_DOCKING = 1
+    HYBRID_DOCKING = 2
+    EVEN_BLINDER_DOCKING = 3
+
+
+class DockingResult(enum.Enum):
+    """ DockingResult enumeration. """
+    DOCK_UNKNOWN = 0
+    DOCK_INTERRUPTED = 1
+    DOCK_SUCCESS = 2
+    DOCK_SUCCESS_RETRY = 3
+    DOCK_SUCCESS_HANNS_MANEUVER = 4
+    DOCK_FAILURE = 5
+    DOCK_FAILURE_TOO_LONG_WITHOUT_BLOCKPOSE = 6
+    DOCK_FAILURE_TOO_HIGH = 7
+    DOCK_FAILURE_RETRY = 8
+
+
+class CarryState(enum.Enum):
+    """ CarryState enumeration. """
+    CARRY_NONE = 0
+    CARRY_1_BLOCK = 1
+    CARRY_2_BLOCK = 2
 
 
 class PathEventType(enum.Enum):
@@ -1112,6 +1166,61 @@ class SetHeadLight(Packet):
             enable=enable)
 
 
+class SetCubeGamma(Packet):
+    """ Command 0x0c. """
+
+    __slots__ = (
+        "_gamma",  # uint8
+    )
+
+    _gamma: int
+
+    def __init__(self,
+                 gamma: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x0c)
+        # Gamma of the cube LEDs; the original application sets 0x80.
+        self.gamma = gamma
+
+    @property
+    def gamma(self) -> int:
+        """ uint8: Gamma of the cube LEDs; the original application sets 0x80. """
+        return self._gamma
+
+    @gamma.setter
+    def gamma(self, value: int) -> None:
+        self._gamma = validate_integer("gamma", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "gamma={gamma})".format(
+                type=type(self).__name__,
+                gamma=self._gamma)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._gamma, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        gamma = reader.read("B")
+        return cls(
+            gamma=gamma)
+
+
 class CubeId(Packet):
     """ Select the cube for the next CubeLights command. """
 
@@ -1881,8 +1990,7 @@ class TurnInPlace(Packet):
         "_speed_rad_per_sec",  # float
         "_accel_rad_per_sec2",  # float
         "_angle_tolerance_rad",  # float
-        "_unknown4",  # uint8
-        "_unknown5",  # uint8
+        "_num_half_revolutions",  # uint16
         "_is_absolute",  # bool
         "_action_id",  # uint8
     )
@@ -1891,8 +1999,7 @@ class TurnInPlace(Packet):
     _speed_rad_per_sec: float
     _accel_rad_per_sec2: float
     _angle_tolerance_rad: float
-    _unknown4: int
-    _unknown5: int
+    _num_half_revolutions: int
     _is_absolute: bool
     _action_id: int
 
@@ -1901,8 +2008,7 @@ class TurnInPlace(Packet):
                  speed_rad_per_sec: float = 0.0,
                  accel_rad_per_sec2: float = 0.0,
                  angle_tolerance_rad: float = 0.0,
-                 unknown4: int = 0,
-                 unknown5: int = 0,
+                 num_half_revolutions: int = 0,
                  is_absolute: bool = False,
                  action_id: int = 0) -> None:
         super().__init__(PacketType.COMMAND, packet_id=0x39)
@@ -1910,8 +2016,7 @@ class TurnInPlace(Packet):
         self.speed_rad_per_sec = speed_rad_per_sec
         self.accel_rad_per_sec2 = accel_rad_per_sec2
         self.angle_tolerance_rad = angle_tolerance_rad
-        self.unknown4 = unknown4
-        self.unknown5 = unknown5
+        self.num_half_revolutions = num_half_revolutions
         # Turn to an absolute heading instead of by an angle.
         self.is_absolute = is_absolute
         self.action_id = action_id
@@ -1953,22 +2058,13 @@ class TurnInPlace(Packet):
         self._angle_tolerance_rad = validate_float("angle_tolerance_rad", value)
 
     @property
-    def unknown4(self) -> int:
-        """ uint8 """
-        return self._unknown4
+    def num_half_revolutions(self) -> int:
+        """ uint16 """
+        return self._num_half_revolutions
 
-    @unknown4.setter
-    def unknown4(self, value: int) -> None:
-        self._unknown4 = validate_integer("unknown4", value, 0, 255)
-
-    @property
-    def unknown5(self) -> int:
-        """ uint8 """
-        return self._unknown5
-
-    @unknown5.setter
-    def unknown5(self, value: int) -> None:
-        self._unknown5 = validate_integer("unknown5", value, 0, 255)
+    @num_half_revolutions.setter
+    def num_half_revolutions(self, value: int) -> None:
+        self._num_half_revolutions = validate_integer("num_half_revolutions", value, 0, 65535)
 
     @property
     def is_absolute(self) -> bool:
@@ -1994,8 +2090,7 @@ class TurnInPlace(Packet):
             4 + \
             4 + \
             4 + \
-            1 + \
-            1 + \
+            2 + \
             1 + \
             1
 
@@ -2005,8 +2100,7 @@ class TurnInPlace(Packet):
                "speed_rad_per_sec={speed_rad_per_sec}, " \
                "accel_rad_per_sec2={accel_rad_per_sec2}, " \
                "angle_tolerance_rad={angle_tolerance_rad}, " \
-               "unknown4={unknown4}, " \
-               "unknown5={unknown5}, " \
+               "num_half_revolutions={num_half_revolutions}, " \
                "is_absolute={is_absolute}, " \
                "action_id={action_id})".format(
                 type=type(self).__name__,
@@ -2014,8 +2108,7 @@ class TurnInPlace(Packet):
                 speed_rad_per_sec=self._speed_rad_per_sec,
                 accel_rad_per_sec2=self._accel_rad_per_sec2,
                 angle_tolerance_rad=self._angle_tolerance_rad,
-                unknown4=self._unknown4,
-                unknown5=self._unknown5,
+                num_half_revolutions=self._num_half_revolutions,
                 is_absolute=self._is_absolute,
                 action_id=self._action_id)
 
@@ -2029,8 +2122,7 @@ class TurnInPlace(Packet):
         writer.write(self._speed_rad_per_sec, "f")
         writer.write(self._accel_rad_per_sec2, "f")
         writer.write(self._angle_tolerance_rad, "f")
-        writer.write(self._unknown4, "B")
-        writer.write(self._unknown5, "B")
+        writer.write(self._num_half_revolutions, "H")
         writer.write(int(self._is_absolute), "b")
         writer.write(self._action_id, "B")
 
@@ -2046,8 +2138,7 @@ class TurnInPlace(Packet):
         speed_rad_per_sec = reader.read("f")
         accel_rad_per_sec2 = reader.read("f")
         angle_tolerance_rad = reader.read("f")
-        unknown4 = reader.read("B")
-        unknown5 = reader.read("B")
+        num_half_revolutions = reader.read("H")
         is_absolute = bool(reader.read("b"))
         action_id = reader.read("B")
         return cls(
@@ -2055,8 +2146,7 @@ class TurnInPlace(Packet):
             speed_rad_per_sec=speed_rad_per_sec,
             accel_rad_per_sec2=accel_rad_per_sec2,
             angle_tolerance_rad=angle_tolerance_rad,
-            unknown4=unknown4,
-            unknown5=unknown5,
+            num_half_revolutions=num_half_revolutions,
             is_absolute=is_absolute,
             action_id=action_id)
 
@@ -2518,7 +2608,7 @@ class AppendPathSegPointTurn(Packet):
         "_speed_mmps",  # float
         "_accel_mmps2",  # float
         "_decel_mmps2",  # float
-        "_unknown",  # bool
+        "_use_shortest_direction",  # bool
     )
 
     _x: float
@@ -2528,7 +2618,7 @@ class AppendPathSegPointTurn(Packet):
     _speed_mmps: float
     _accel_mmps2: float
     _decel_mmps2: float
-    _unknown: bool
+    _use_shortest_direction: bool
 
     def __init__(self,
                  x: float = 0.0,
@@ -2538,7 +2628,7 @@ class AppendPathSegPointTurn(Packet):
                  speed_mmps: float = 0.0,
                  accel_mmps2: float = 0.0,
                  decel_mmps2: float = 0.0,
-                 unknown: bool = False) -> None:
+                 use_shortest_direction: bool = False) -> None:
         super().__init__(PacketType.COMMAND, packet_id=0x3f)
         self.x = x
         self.y = y
@@ -2547,7 +2637,7 @@ class AppendPathSegPointTurn(Packet):
         self.speed_mmps = speed_mmps
         self.accel_mmps2 = accel_mmps2
         self.decel_mmps2 = decel_mmps2
-        self.unknown = unknown
+        self.use_shortest_direction = use_shortest_direction
 
     @property
     def x(self) -> float:
@@ -2613,13 +2703,13 @@ class AppendPathSegPointTurn(Packet):
         self._decel_mmps2 = validate_float("decel_mmps2", value)
 
     @property
-    def unknown(self) -> bool:
+    def use_shortest_direction(self) -> bool:
         """ bool """
-        return self._unknown
+        return self._use_shortest_direction
 
-    @unknown.setter
-    def unknown(self, value: bool) -> None:
-        self._unknown = validate_bool("unknown", value)
+    @use_shortest_direction.setter
+    def use_shortest_direction(self, value: bool) -> None:
+        self._use_shortest_direction = validate_bool("use_shortest_direction", value)
 
     def __len__(self) -> int:
         return \
@@ -2641,7 +2731,7 @@ class AppendPathSegPointTurn(Packet):
                "speed_mmps={speed_mmps}, " \
                "accel_mmps2={accel_mmps2}, " \
                "decel_mmps2={decel_mmps2}, " \
-               "unknown={unknown})".format(
+               "use_shortest_direction={use_shortest_direction})".format(
                 type=type(self).__name__,
                 x=self._x,
                 y=self._y,
@@ -2650,7 +2740,7 @@ class AppendPathSegPointTurn(Packet):
                 speed_mmps=self._speed_mmps,
                 accel_mmps2=self._accel_mmps2,
                 decel_mmps2=self._decel_mmps2,
-                unknown=self._unknown)
+                use_shortest_direction=self._use_shortest_direction)
 
     def to_bytes(self) -> bytes:
         writer = BinaryWriter()
@@ -2665,7 +2755,7 @@ class AppendPathSegPointTurn(Packet):
         writer.write(self._speed_mmps, "f")
         writer.write(self._accel_mmps2, "f")
         writer.write(self._decel_mmps2, "f")
-        writer.write(int(self._unknown), "b")
+        writer.write(int(self._use_shortest_direction), "b")
 
     @classmethod
     def from_bytes(cls, buffer: bytes) -> Self:
@@ -2682,7 +2772,7 @@ class AppendPathSegPointTurn(Packet):
         speed_mmps = reader.read("f")
         accel_mmps2 = reader.read("f")
         decel_mmps2 = reader.read("f")
-        unknown = bool(reader.read("b"))
+        use_shortest_direction = bool(reader.read("b"))
         return cls(
             x=x,
             y=y,
@@ -2691,7 +2781,7 @@ class AppendPathSegPointTurn(Packet):
             speed_mmps=speed_mmps,
             accel_mmps2=accel_mmps2,
             decel_mmps2=decel_mmps2,
-            unknown=unknown)
+            use_shortest_direction=use_shortest_direction)
 
 
 class TrimPath(Packet):
@@ -2841,48 +2931,294 @@ class ExecutePath(Packet):
             unknown=unknown)
 
 
+class DockWithObject(Packet):
+    """ Command 0x42. """
+
+    __slots__ = (
+        "_reserved",  # uint32
+        "_speed_mmps",  # float
+        "_accel_mmps2",  # float
+        "_decel_mmps2",  # float
+        "_action",  # DockAction
+        "_do_lift_load_check",  # bool
+        "_num_retries",  # uint8
+        "_docking_method",  # DockingMethod
+        "_back_up_while_lifting_cube",  # bool
+    )
+
+    _reserved: int
+    _speed_mmps: float
+    _accel_mmps2: float
+    _decel_mmps2: float
+    _action: DockAction
+    _do_lift_load_check: bool
+    _num_retries: int
+    _docking_method: DockingMethod
+    _back_up_while_lifting_cube: bool
+
+    def __init__(self,
+                 reserved: int = 0,
+                 speed_mmps: float = 60.0,
+                 accel_mmps2: float = 200.0,
+                 decel_mmps2: float = 500.0,
+                 action: DockAction | int = 0,
+                 do_lift_load_check: bool = False,
+                 num_retries: int = 0,
+                 docking_method: DockingMethod | int = 0,
+                 back_up_while_lifting_cube: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x42)
+        # Observed as 0.
+        self.reserved = reserved
+        self.speed_mmps = speed_mmps
+        self.accel_mmps2 = accel_mmps2
+        self.decel_mmps2 = decel_mmps2
+        self.action = DockAction(action)
+        self.do_lift_load_check = do_lift_load_check
+        self.num_retries = num_retries
+        self.docking_method = DockingMethod(docking_method)
+        self.back_up_while_lifting_cube = back_up_while_lifting_cube
+
+    @property
+    def reserved(self) -> int:
+        """ uint32: Observed as 0. """
+        return self._reserved
+
+    @reserved.setter
+    def reserved(self, value: int) -> None:
+        self._reserved = validate_integer("reserved", value, 0, 4294967295)
+
+    @property
+    def speed_mmps(self) -> float:
+        """ float """
+        return self._speed_mmps
+
+    @speed_mmps.setter
+    def speed_mmps(self, value: float) -> None:
+        self._speed_mmps = validate_float("speed_mmps", value)
+
+    @property
+    def accel_mmps2(self) -> float:
+        """ float """
+        return self._accel_mmps2
+
+    @accel_mmps2.setter
+    def accel_mmps2(self, value: float) -> None:
+        self._accel_mmps2 = validate_float("accel_mmps2", value)
+
+    @property
+    def decel_mmps2(self) -> float:
+        """ float """
+        return self._decel_mmps2
+
+    @decel_mmps2.setter
+    def decel_mmps2(self, value: float) -> None:
+        self._decel_mmps2 = validate_float("decel_mmps2", value)
+
+    @property
+    def action(self) -> DockAction:
+        """ DockAction """
+        return self._action
+
+    @action.setter
+    def action(self, value: DockAction) -> None:
+        self._action = value
+        validate_integer("action", value.value, -128, 127)
+
+    @property
+    def do_lift_load_check(self) -> bool:
+        """ bool """
+        return self._do_lift_load_check
+
+    @do_lift_load_check.setter
+    def do_lift_load_check(self, value: bool) -> None:
+        self._do_lift_load_check = validate_bool("do_lift_load_check", value)
+
+    @property
+    def num_retries(self) -> int:
+        """ uint8 """
+        return self._num_retries
+
+    @num_retries.setter
+    def num_retries(self, value: int) -> None:
+        self._num_retries = validate_integer("num_retries", value, 0, 255)
+
+    @property
+    def docking_method(self) -> DockingMethod:
+        """ DockingMethod """
+        return self._docking_method
+
+    @docking_method.setter
+    def docking_method(self, value: DockingMethod) -> None:
+        self._docking_method = value
+        validate_integer("docking_method", value.value, -128, 127)
+
+    @property
+    def back_up_while_lifting_cube(self) -> bool:
+        """ bool """
+        return self._back_up_while_lifting_cube
+
+    @back_up_while_lifting_cube.setter
+    def back_up_while_lifting_cube(self, value: bool) -> None:
+        self._back_up_while_lifting_cube = validate_bool("back_up_while_lifting_cube", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            4 + \
+            4 + \
+            1 + \
+            1 + \
+            1 + \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "reserved={reserved}, " \
+               "speed_mmps={speed_mmps}, " \
+               "accel_mmps2={accel_mmps2}, " \
+               "decel_mmps2={decel_mmps2}, " \
+               "action={action}, " \
+               "do_lift_load_check={do_lift_load_check}, " \
+               "num_retries={num_retries}, " \
+               "docking_method={docking_method}, " \
+               "back_up_while_lifting_cube={back_up_while_lifting_cube})".format(
+                type=type(self).__name__,
+                reserved=self._reserved,
+                speed_mmps=self._speed_mmps,
+                accel_mmps2=self._accel_mmps2,
+                decel_mmps2=self._decel_mmps2,
+                action=self._action,
+                do_lift_load_check=self._do_lift_load_check,
+                num_retries=self._num_retries,
+                docking_method=self._docking_method,
+                back_up_while_lifting_cube=self._back_up_while_lifting_cube)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._reserved, "L")
+        writer.write(self._speed_mmps, "f")
+        writer.write(self._accel_mmps2, "f")
+        writer.write(self._decel_mmps2, "f")
+        writer.write(self._action.value, "b")
+        writer.write(int(self._do_lift_load_check), "b")
+        writer.write(self._num_retries, "B")
+        writer.write(self._docking_method.value, "b")
+        writer.write(int(self._back_up_while_lifting_cube), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        reserved = reader.read("L")
+        speed_mmps = reader.read("f")
+        accel_mmps2 = reader.read("f")
+        decel_mmps2 = reader.read("f")
+        action = reader.read("b")
+        do_lift_load_check = bool(reader.read("b"))
+        num_retries = reader.read("B")
+        docking_method = reader.read("b")
+        back_up_while_lifting_cube = bool(reader.read("b"))
+        return cls(
+            reserved=reserved,
+            speed_mmps=speed_mmps,
+            accel_mmps2=accel_mmps2,
+            decel_mmps2=decel_mmps2,
+            action=action,
+            do_lift_load_check=do_lift_load_check,
+            num_retries=num_retries,
+            docking_method=docking_method,
+            back_up_while_lifting_cube=back_up_while_lifting_cube)
+
+
+class AbortDocking(Packet):
+    """ Command 0x43. """
+
+    __slots__ = (
+    )
+
+    def __init__(self) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x43)
+        pass
+
+    def __len__(self) -> int:
+        return 0
+
+    def __repr__(self) -> str:
+        return "{type}()".format(type=type(self).__name__)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        pass
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        del reader
+        return cls(
+            )
+
+
 class SetOrigin(Packet):
     """ Set the pose origin. """
 
     __slots__ = (
-        "_unknown0",  # uint32
+        "_timestamp",  # uint32
         "_pose_frame_id",  # uint32
         "_pose_origin_id",  # uint32
         "_pose_x",  # float
         "_pose_y",  # float
-        "_unknown5",  # uint32
+        "_pose_angle_rad",  # float
     )
 
-    _unknown0: int
+    _timestamp: int
     _pose_frame_id: int
     _pose_origin_id: int
     _pose_x: float
     _pose_y: float
-    _unknown5: int
+    _pose_angle_rad: float
 
     def __init__(self,
-                 unknown0: int = 0,
+                 timestamp: int = 0,
                  pose_frame_id: int = 0,
                  pose_origin_id: int = 1,
                  pose_x: float = 0.0,
                  pose_y: float = 0.0,
-                 unknown5: int = 2147483648) -> None:
+                 pose_angle_rad: float = -0.0) -> None:
         super().__init__(PacketType.COMMAND, packet_id=0x45)
-        self.unknown0 = unknown0
+        self.timestamp = timestamp
         self.pose_frame_id = pose_frame_id
         self.pose_origin_id = pose_origin_id
         self.pose_x = pose_x
         self.pose_y = pose_y
-        self.unknown5 = unknown5
+        self.pose_angle_rad = pose_angle_rad
 
     @property
-    def unknown0(self) -> int:
+    def timestamp(self) -> int:
         """ uint32 """
-        return self._unknown0
+        return self._timestamp
 
-    @unknown0.setter
-    def unknown0(self, value: int) -> None:
-        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+    @timestamp.setter
+    def timestamp(self, value: int) -> None:
+        self._timestamp = validate_integer("timestamp", value, 0, 4294967295)
 
     @property
     def pose_frame_id(self) -> int:
@@ -2921,13 +3257,13 @@ class SetOrigin(Packet):
         self._pose_y = validate_float("pose_y", value)
 
     @property
-    def unknown5(self) -> int:
-        """ uint32 """
-        return self._unknown5
+    def pose_angle_rad(self) -> float:
+        """ float """
+        return self._pose_angle_rad
 
-    @unknown5.setter
-    def unknown5(self, value: int) -> None:
-        self._unknown5 = validate_integer("unknown5", value, 0, 4294967295)
+    @pose_angle_rad.setter
+    def pose_angle_rad(self, value: float) -> None:
+        self._pose_angle_rad = validate_float("pose_angle_rad", value)
 
     def __len__(self) -> int:
         return \
@@ -2940,19 +3276,19 @@ class SetOrigin(Packet):
 
     def __repr__(self) -> str:
         return "{type}(" \
-               "unknown0={unknown0}, " \
+               "timestamp={timestamp}, " \
                "pose_frame_id={pose_frame_id}, " \
                "pose_origin_id={pose_origin_id}, " \
                "pose_x={pose_x}, " \
                "pose_y={pose_y}, " \
-               "unknown5={unknown5})".format(
+               "pose_angle_rad={pose_angle_rad})".format(
                 type=type(self).__name__,
-                unknown0=self._unknown0,
+                timestamp=self._timestamp,
                 pose_frame_id=self._pose_frame_id,
                 pose_origin_id=self._pose_origin_id,
                 pose_x=self._pose_x,
                 pose_y=self._pose_y,
-                unknown5=self._unknown5)
+                pose_angle_rad=self._pose_angle_rad)
 
     def to_bytes(self) -> bytes:
         writer = BinaryWriter()
@@ -2960,12 +3296,12 @@ class SetOrigin(Packet):
         return writer.dumps()
 
     def to_writer(self, writer: BinaryWriter) -> None:
-        writer.write(self._unknown0, "L")
+        writer.write(self._timestamp, "L")
         writer.write(self._pose_frame_id, "L")
         writer.write(self._pose_origin_id, "L")
         writer.write(self._pose_x, "f")
         writer.write(self._pose_y, "f")
-        writer.write(self._unknown5, "L")
+        writer.write(self._pose_angle_rad, "f")
 
     @classmethod
     def from_bytes(cls, buffer: bytes) -> Self:
@@ -2975,19 +3311,247 @@ class SetOrigin(Packet):
 
     @classmethod
     def from_reader(cls, reader: BinaryReader) -> Self:
-        unknown0 = reader.read("L")
+        timestamp = reader.read("L")
         pose_frame_id = reader.read("L")
         pose_origin_id = reader.read("L")
         pose_x = reader.read("f")
         pose_y = reader.read("f")
-        unknown5 = reader.read("L")
+        pose_angle_rad = reader.read("f")
         return cls(
-            unknown0=unknown0,
+            timestamp=timestamp,
             pose_frame_id=pose_frame_id,
             pose_origin_id=pose_origin_id,
             pose_x=pose_x,
             pose_y=pose_y,
-            unknown5=unknown5)
+            pose_angle_rad=pose_angle_rad)
+
+
+class DockingErrorSignal(Packet):
+    """ Command 0x48. """
+
+    __slots__ = (
+        "_timestamp",  # uint32
+        "_x_dist_err_mm",  # float
+        "_y_hor_err_mm",  # float
+        "_z_height_mm",  # float
+        "_angle_err_rad",  # float
+        "_is_approximate",  # bool
+        "_did_tracking_succeed",  # bool
+    )
+
+    _timestamp: int
+    _x_dist_err_mm: float
+    _y_hor_err_mm: float
+    _z_height_mm: float
+    _angle_err_rad: float
+    _is_approximate: bool
+    _did_tracking_succeed: bool
+
+    def __init__(self,
+                 timestamp: int = 0,
+                 x_dist_err_mm: float = 0.0,
+                 y_hor_err_mm: float = 0.0,
+                 z_height_mm: float = 0.0,
+                 angle_err_rad: float = 0.0,
+                 is_approximate: bool = False,
+                 did_tracking_succeed: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x48)
+        # Robot timestamp of the image the marker was seen in.
+        self.timestamp = timestamp
+        # Marker distance ahead of the robot, minus a placement offset.
+        self.x_dist_err_mm = x_dist_err_mm
+        # Marker lateral offset (left positive), plus a placement offset.
+        self.y_hor_err_mm = y_hor_err_mm
+        # Marker height.
+        self.z_height_mm = z_height_mm
+        # Marker yaw error; 0 when facing it squarely.
+        self.angle_err_rad = angle_err_rad
+        self.is_approximate = is_approximate
+        self.did_tracking_succeed = did_tracking_succeed
+
+    @property
+    def timestamp(self) -> int:
+        """ uint32: Robot timestamp of the image the marker was seen in. """
+        return self._timestamp
+
+    @timestamp.setter
+    def timestamp(self, value: int) -> None:
+        self._timestamp = validate_integer("timestamp", value, 0, 4294967295)
+
+    @property
+    def x_dist_err_mm(self) -> float:
+        """ float: Marker distance ahead of the robot, minus a placement offset. """
+        return self._x_dist_err_mm
+
+    @x_dist_err_mm.setter
+    def x_dist_err_mm(self, value: float) -> None:
+        self._x_dist_err_mm = validate_float("x_dist_err_mm", value)
+
+    @property
+    def y_hor_err_mm(self) -> float:
+        """ float: Marker lateral offset (left positive), plus a placement offset. """
+        return self._y_hor_err_mm
+
+    @y_hor_err_mm.setter
+    def y_hor_err_mm(self, value: float) -> None:
+        self._y_hor_err_mm = validate_float("y_hor_err_mm", value)
+
+    @property
+    def z_height_mm(self) -> float:
+        """ float: Marker height. """
+        return self._z_height_mm
+
+    @z_height_mm.setter
+    def z_height_mm(self, value: float) -> None:
+        self._z_height_mm = validate_float("z_height_mm", value)
+
+    @property
+    def angle_err_rad(self) -> float:
+        """ float: Marker yaw error; 0 when facing it squarely. """
+        return self._angle_err_rad
+
+    @angle_err_rad.setter
+    def angle_err_rad(self, value: float) -> None:
+        self._angle_err_rad = validate_float("angle_err_rad", value)
+
+    @property
+    def is_approximate(self) -> bool:
+        """ bool """
+        return self._is_approximate
+
+    @is_approximate.setter
+    def is_approximate(self, value: bool) -> None:
+        self._is_approximate = validate_bool("is_approximate", value)
+
+    @property
+    def did_tracking_succeed(self) -> bool:
+        """ bool """
+        return self._did_tracking_succeed
+
+    @did_tracking_succeed.setter
+    def did_tracking_succeed(self, value: bool) -> None:
+        self._did_tracking_succeed = validate_bool("did_tracking_succeed", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            4 + \
+            4 + \
+            4 + \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "timestamp={timestamp}, " \
+               "x_dist_err_mm={x_dist_err_mm}, " \
+               "y_hor_err_mm={y_hor_err_mm}, " \
+               "z_height_mm={z_height_mm}, " \
+               "angle_err_rad={angle_err_rad}, " \
+               "is_approximate={is_approximate}, " \
+               "did_tracking_succeed={did_tracking_succeed})".format(
+                type=type(self).__name__,
+                timestamp=self._timestamp,
+                x_dist_err_mm=self._x_dist_err_mm,
+                y_hor_err_mm=self._y_hor_err_mm,
+                z_height_mm=self._z_height_mm,
+                angle_err_rad=self._angle_err_rad,
+                is_approximate=self._is_approximate,
+                did_tracking_succeed=self._did_tracking_succeed)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._timestamp, "L")
+        writer.write(self._x_dist_err_mm, "f")
+        writer.write(self._y_hor_err_mm, "f")
+        writer.write(self._z_height_mm, "f")
+        writer.write(self._angle_err_rad, "f")
+        writer.write(int(self._is_approximate), "b")
+        writer.write(int(self._did_tracking_succeed), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        timestamp = reader.read("L")
+        x_dist_err_mm = reader.read("f")
+        y_hor_err_mm = reader.read("f")
+        z_height_mm = reader.read("f")
+        angle_err_rad = reader.read("f")
+        is_approximate = bool(reader.read("b"))
+        did_tracking_succeed = bool(reader.read("b"))
+        return cls(
+            timestamp=timestamp,
+            x_dist_err_mm=x_dist_err_mm,
+            y_hor_err_mm=y_hor_err_mm,
+            z_height_mm=z_height_mm,
+            angle_err_rad=angle_err_rad,
+            is_approximate=is_approximate,
+            did_tracking_succeed=did_tracking_succeed)
+
+
+class SetCarryState(Packet):
+    """ Command 0x49. """
+
+    __slots__ = (
+        "_state",  # CarryState
+    )
+
+    _state: CarryState
+
+    def __init__(self,
+                 state: CarryState | int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x49)
+        self.state = CarryState(state)
+
+    @property
+    def state(self) -> CarryState:
+        """ CarryState """
+        return self._state
+
+    @state.setter
+    def state(self, value: CarryState) -> None:
+        self._state = value
+        validate_integer("state", value.value, -128, 127)
+
+    def __len__(self) -> int:
+        return \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "state={state})".format(
+                type=type(self).__name__,
+                state=self._state)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._state.value, "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        state = reader.read("b")
+        return cls(
+            state=state)
 
 
 class SyncTime(Packet):
@@ -3136,6 +3700,43 @@ class EnableCamera(Packet):
         return cls(
             image_send_mode=image_send_mode,
             image_resolution=image_resolution)
+
+
+class CheckLiftLoad(Packet):
+    """ Command 0x4f. """
+
+    __slots__ = (
+    )
+
+    def __init__(self) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x4f)
+        pass
+
+    def __len__(self) -> int:
+        return 0
+
+    def __repr__(self) -> str:
+        return "{type}()".format(type=type(self).__name__)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        pass
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        del reader
+        return cls(
+            )
 
 
 class SetCameraParams(Packet):
@@ -3950,12 +4551,13 @@ class AnimHead(Packet):
                  duration_ms: int = 0,
                  angle_deg: int = 0) -> None:
         super().__init__(PacketType.COMMAND, packet_id=0x93)
+        # Time to reach the angle. Up to 65535 ms.
         self.duration_ms = duration_ms
         self.angle_deg = angle_deg
 
     @property
     def duration_ms(self) -> int:
-        """ uint16 """
+        """ uint16: Time to reach the angle. Up to 65535 ms. """
         return self._duration_ms
 
     @duration_ms.setter
@@ -4023,12 +4625,13 @@ class AnimLift(Packet):
                  duration_ms: int = 0,
                  height_mm: int = 0) -> None:
         super().__init__(PacketType.COMMAND, packet_id=0x94)
+        # Time to reach the height. Up to 65535 ms.
         self.duration_ms = duration_ms
         self.height_mm = height_mm
 
     @property
     def duration_ms(self) -> int:
-        """ uint16 """
+        """ uint16: Time to reach the height. Up to 65535 ms. """
         return self._duration_ms
 
     @duration_ms.setter
@@ -4079,6 +4682,62 @@ class AnimLift(Packet):
         return cls(
             duration_ms=duration_ms,
             height_mm=height_mm)
+
+
+class AnimEvent(Packet):
+    """ Command 0x95. """
+
+    __slots__ = (
+        "_event_id",  # AnimEventType
+    )
+
+    _event_id: AnimEventType
+
+    def __init__(self,
+                 event_id: AnimEventType | int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x95)
+        # Echoed back by the robot in AnimationEvent when played.
+        self.event_id = AnimEventType(event_id)
+
+    @property
+    def event_id(self) -> AnimEventType:
+        """ AnimEventType: Echoed back by the robot in AnimationEvent when played. """
+        return self._event_id
+
+    @event_id.setter
+    def event_id(self, value: AnimEventType) -> None:
+        self._event_id = value
+        validate_integer("event_id", value.value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "event_id={event_id})".format(
+                type=type(self).__name__,
+                event_id=self._event_id)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._event_id.value, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        event_id = reader.read("B")
+        return cls(
+            event_id=event_id)
 
 
 class DisplayImage(Packet):
@@ -4205,11 +4864,11 @@ class AnimBody(Packet):
 
     def __init__(self,
                  speed: int = 0,
-                 radius_mm: int = 0) -> None:
+                 radius_mm: int = 32767) -> None:
         super().__init__(PacketType.COMMAND, packet_id=0x99)
         # Speed in mm/s, or degrees per second when turning in place.
         self.speed = speed
-        # 0 turns in place. 32767 drives straight.
+        # 0x7fff drives straight, 0 turns in place, any other value drives an arc.
         self.radius_mm = radius_mm
 
     @property
@@ -4223,7 +4882,7 @@ class AnimBody(Packet):
 
     @property
     def radius_mm(self) -> int:
-        """ int16: 0 turns in place. 32767 drives straight. """
+        """ int16: 0x7fff drives straight, 0 turns in place, any other value drives an arc. """
         return self._radius_mm
 
     @radius_mm.setter
@@ -5067,6 +5726,118 @@ class ObjectTapped(Packet):
             tap_pos=tap_pos)
 
 
+class PickAndPlaceResult(Packet):
+    """ Command 0xb8. """
+
+    __slots__ = (
+        "_timestamp",  # uint32
+        "_did_succeed",  # bool
+        "_result",  # DockingResult
+        "_block_status",  # uint8
+    )
+
+    _timestamp: int
+    _did_succeed: bool
+    _result: DockingResult
+    _block_status: int
+
+    def __init__(self,
+                 timestamp: int = 0,
+                 did_succeed: bool = False,
+                 result: DockingResult | int = 0,
+                 block_status: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xb8)
+        self.timestamp = timestamp
+        self.did_succeed = did_succeed
+        self.result = DockingResult(result)
+        self.block_status = block_status
+
+    @property
+    def timestamp(self) -> int:
+        """ uint32 """
+        return self._timestamp
+
+    @timestamp.setter
+    def timestamp(self, value: int) -> None:
+        self._timestamp = validate_integer("timestamp", value, 0, 4294967295)
+
+    @property
+    def did_succeed(self) -> bool:
+        """ bool """
+        return self._did_succeed
+
+    @did_succeed.setter
+    def did_succeed(self, value: bool) -> None:
+        self._did_succeed = validate_bool("did_succeed", value)
+
+    @property
+    def result(self) -> DockingResult:
+        """ DockingResult """
+        return self._result
+
+    @result.setter
+    def result(self, value: DockingResult) -> None:
+        self._result = value
+        validate_integer("result", value.value, -128, 127)
+
+    @property
+    def block_status(self) -> int:
+        """ uint8 """
+        return self._block_status
+
+    @block_status.setter
+    def block_status(self, value: int) -> None:
+        self._block_status = validate_integer("block_status", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            1 + \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "timestamp={timestamp}, " \
+               "did_succeed={did_succeed}, " \
+               "result={result}, " \
+               "block_status={block_status})".format(
+                type=type(self).__name__,
+                timestamp=self._timestamp,
+                did_succeed=self._did_succeed,
+                result=self._result,
+                block_status=self._block_status)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._timestamp, "L")
+        writer.write(int(self._did_succeed), "b")
+        writer.write(self._result.value, "b")
+        writer.write(self._block_status, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        timestamp = reader.read("L")
+        did_succeed = bool(reader.read("b"))
+        result = reader.read("b")
+        block_status = reader.read("B")
+        return cls(
+            timestamp=timestamp,
+            did_succeed=did_succeed,
+            result=result,
+            block_status=block_status)
+
+
 class ObjectTapFiltered(Packet):
     """ Command 0xb9. """
 
@@ -5306,6 +6077,60 @@ class RobotPoked(Packet):
             )
 
 
+class MovingLiftPostDock(Packet):
+    """ Command 0xc5. """
+
+    __slots__ = (
+        "_value",  # uint8
+    )
+
+    _value: int
+
+    def __init__(self,
+                 value: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xc5)
+        self.value = value
+
+    @property
+    def value(self) -> int:
+        """ uint8 """
+        return self._value
+
+    @value.setter
+    def value(self, value: int) -> None:
+        self._value = validate_integer("value", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "value={value})".format(
+                type=type(self).__name__,
+                value=self._value)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._value, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        value = reader.read("B")
+        return cls(
+            value=value)
+
+
 class PathFollowingEvent(Packet):
     """ Path following started, was interrupted or completed. """
 
@@ -5385,23 +6210,19 @@ class HardwareInfo(Packet):
 
     __slots__ = (
         "_serial_number_head",  # uint32
-        "_unknown1",  # uint8
-        "_unknown2",  # uint8
+        "_hw_version",  # uint16
     )
 
     _serial_number_head: int
-    _unknown1: int
-    _unknown2: int
+    _hw_version: int
 
     def __init__(self,
                  serial_number_head: int = 0,
-                 unknown1: int = 0,
-                 unknown2: int = 0) -> None:
+                 hw_version: int = 0) -> None:
         super().__init__(PacketType.COMMAND, packet_id=0xc9)
         # Head serial number.
         self.serial_number_head = serial_number_head
-        self.unknown1 = unknown1
-        self.unknown2 = unknown2
+        self.hw_version = hw_version
 
     @property
     def serial_number_head(self) -> int:
@@ -5413,38 +6234,26 @@ class HardwareInfo(Packet):
         self._serial_number_head = validate_integer("serial_number_head", value, 0, 4294967295)
 
     @property
-    def unknown1(self) -> int:
-        """ uint8 """
-        return self._unknown1
+    def hw_version(self) -> int:
+        """ uint16 """
+        return self._hw_version
 
-    @unknown1.setter
-    def unknown1(self, value: int) -> None:
-        self._unknown1 = validate_integer("unknown1", value, 0, 255)
-
-    @property
-    def unknown2(self) -> int:
-        """ uint8 """
-        return self._unknown2
-
-    @unknown2.setter
-    def unknown2(self, value: int) -> None:
-        self._unknown2 = validate_integer("unknown2", value, 0, 255)
+    @hw_version.setter
+    def hw_version(self, value: int) -> None:
+        self._hw_version = validate_integer("hw_version", value, 0, 65535)
 
     def __len__(self) -> int:
         return \
             4 + \
-            1 + \
-            1
+            2
 
     def __repr__(self) -> str:
         return "{type}(" \
                "serial_number_head={serial_number_head}, " \
-               "unknown1={unknown1}, " \
-               "unknown2={unknown2})".format(
+               "hw_version={hw_version})".format(
                 type=type(self).__name__,
                 serial_number_head=self._serial_number_head,
-                unknown1=self._unknown1,
-                unknown2=self._unknown2)
+                hw_version=self._hw_version)
 
     def to_bytes(self) -> bytes:
         writer = BinaryWriter()
@@ -5453,8 +6262,7 @@ class HardwareInfo(Packet):
 
     def to_writer(self, writer: BinaryWriter) -> None:
         writer.write(self._serial_number_head, "L")
-        writer.write(self._unknown1, "B")
-        writer.write(self._unknown2, "B")
+        writer.write(self._hw_version, "H")
 
     @classmethod
     def from_bytes(cls, buffer: bytes) -> Self:
@@ -5465,12 +6273,10 @@ class HardwareInfo(Packet):
     @classmethod
     def from_reader(cls, reader: BinaryReader) -> Self:
         serial_number_head = reader.read("L")
-        unknown1 = reader.read("B")
-        unknown2 = reader.read("B")
+        hw_version = reader.read("H")
         return cls(
             serial_number_head=serial_number_head,
-            unknown1=unknown1,
-            unknown2=unknown2)
+            hw_version=hw_version)
 
 
 class AnimationStarted(Packet):
@@ -6012,6 +6818,174 @@ class MotorCalibration(Packet):
             auto_started=auto_started)
 
 
+class DockingStatus(Packet):
+    """ Command 0xd3. """
+
+    __slots__ = (
+        "_timestamp",  # uint32
+        "_status",  # uint8
+    )
+
+    _timestamp: int
+    _status: int
+
+    def __init__(self,
+                 timestamp: int = 0,
+                 status: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xd3)
+        self.timestamp = timestamp
+        self.status = status
+
+    @property
+    def timestamp(self) -> int:
+        """ uint32 """
+        return self._timestamp
+
+    @timestamp.setter
+    def timestamp(self, value: int) -> None:
+        self._timestamp = validate_integer("timestamp", value, 0, 4294967295)
+
+    @property
+    def status(self) -> int:
+        """ uint8 """
+        return self._status
+
+    @status.setter
+    def status(self, value: int) -> None:
+        self._status = validate_integer("status", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "timestamp={timestamp}, " \
+               "status={status})".format(
+                type=type(self).__name__,
+                timestamp=self._timestamp,
+                status=self._status)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._timestamp, "L")
+        writer.write(self._status, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        timestamp = reader.read("L")
+        status = reader.read("B")
+        return cls(
+            timestamp=timestamp,
+            status=status)
+
+
+class AnimationEvent(Packet):
+    """ Command 0xd5. """
+
+    __slots__ = (
+        "_timestamp",  # uint32
+        "_anim_id",  # uint8
+        "_event_id",  # AnimEventType
+    )
+
+    _timestamp: int
+    _anim_id: int
+    _event_id: AnimEventType
+
+    def __init__(self,
+                 timestamp: int = 0,
+                 anim_id: int = 0,
+                 event_id: AnimEventType | int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xd5)
+        # Robot time in ms when the event was played.
+        self.timestamp = timestamp
+        # Tag of the animation, as sent with StartAnimation.
+        self.anim_id = anim_id
+        self.event_id = AnimEventType(event_id)
+
+    @property
+    def timestamp(self) -> int:
+        """ uint32: Robot time in ms when the event was played. """
+        return self._timestamp
+
+    @timestamp.setter
+    def timestamp(self, value: int) -> None:
+        self._timestamp = validate_integer("timestamp", value, 0, 4294967295)
+
+    @property
+    def anim_id(self) -> int:
+        """ uint8: Tag of the animation, as sent with StartAnimation. """
+        return self._anim_id
+
+    @anim_id.setter
+    def anim_id(self, value: int) -> None:
+        self._anim_id = validate_integer("anim_id", value, 0, 255)
+
+    @property
+    def event_id(self) -> AnimEventType:
+        """ AnimEventType """
+        return self._event_id
+
+    @event_id.setter
+    def event_id(self, value: AnimEventType) -> None:
+        self._event_id = value
+        validate_integer("event_id", value.value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "timestamp={timestamp}, " \
+               "anim_id={anim_id}, " \
+               "event_id={event_id})".format(
+                type=type(self).__name__,
+                timestamp=self._timestamp,
+                anim_id=self._anim_id,
+                event_id=self._event_id)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._timestamp, "L")
+        writer.write(self._anim_id, "B")
+        writer.write(self._event_id.value, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        timestamp = reader.read("L")
+        anim_id = reader.read("B")
+        event_id = reader.read("B")
+        return cls(
+            timestamp=timestamp,
+            anim_id=anim_id,
+            event_id=event_id)
+
+
 class ObjectUpAxisChanged(Packet):
     """ An object was turned to another side. """
 
@@ -6105,55 +7079,38 @@ class ObjectUpAxisChanged(Packet):
             axis=axis)
 
 
-class MotorAutoEnabled(Packet):
-    """ The robot disabled or re-enabled the head or lift motor, e.g. to protect a blocked motor. """
+class LiftLoad(Packet):
+    """ Command 0xda. """
 
     __slots__ = (
-        "_motor_id",  # MotorID
-        "_enabled",  # bool
+        "_has_load",  # bool
     )
 
-    _motor_id: MotorID
-    _enabled: bool
+    _has_load: bool
 
     def __init__(self,
-                 motor_id: MotorID | int = 0,
-                 enabled: bool = False) -> None:
-        super().__init__(PacketType.COMMAND, packet_id=0xd8)
-        self.motor_id = MotorID(motor_id)
-        self.enabled = enabled
+                 has_load: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xda)
+        self.has_load = has_load
 
     @property
-    def motor_id(self) -> MotorID:
-        """ MotorID """
-        return self._motor_id
-
-    @motor_id.setter
-    def motor_id(self, value: MotorID) -> None:
-        self._motor_id = value
-        validate_integer("motor_id", value.value, 0, 255)
-
-    @property
-    def enabled(self) -> bool:
+    def has_load(self) -> bool:
         """ bool """
-        return self._enabled
+        return self._has_load
 
-    @enabled.setter
-    def enabled(self, value: bool) -> None:
-        self._enabled = validate_bool("enabled", value)
+    @has_load.setter
+    def has_load(self, value: bool) -> None:
+        self._has_load = validate_bool("has_load", value)
 
     def __len__(self) -> int:
         return \
-            1 + \
             1
 
     def __repr__(self) -> str:
         return "{type}(" \
-               "motor_id={motor_id}, " \
-               "enabled={enabled})".format(
+               "has_load={has_load})".format(
                 type=type(self).__name__,
-                motor_id=self._motor_id,
-                enabled=self._enabled)
+                has_load=self._has_load)
 
     def to_bytes(self) -> bytes:
         writer = BinaryWriter()
@@ -6161,8 +7118,7 @@ class MotorAutoEnabled(Packet):
         return writer.dumps()
 
     def to_writer(self, writer: BinaryWriter) -> None:
-        writer.write(self._motor_id.value, "B")
-        writer.write(int(self._enabled), "b")
+        writer.write(int(self._has_load), "b")
 
     @classmethod
     def from_bytes(cls, buffer: bytes) -> Self:
@@ -6172,11 +7128,9 @@ class MotorAutoEnabled(Packet):
 
     @classmethod
     def from_reader(cls, reader: BinaryReader) -> Self:
-        motor_id = reader.read("B")
-        enabled = bool(reader.read("b"))
+        has_load = bool(reader.read("b"))
         return cls(
-            motor_id=motor_id,
-            enabled=enabled)
+            has_load=has_load)
 
 
 class ButtonPressed(Packet):
@@ -6477,29 +7431,29 @@ class FirmwareSignature(Packet):
     """ Firmware version, sent on connection. """
 
     __slots__ = (
-        "_unknown",  # uint16
+        "_robot_id",  # uint16
         "_signature",  # str
     )
 
-    _unknown: int
+    _robot_id: int
     _signature: str
 
     def __init__(self,
-                 unknown: int = 0,
+                 robot_id: int = 0,
                  signature: str = '') -> None:
         super().__init__(PacketType.COMMAND, packet_id=0xee)
         # Last 2 bytes of head s/n?
-        self.unknown = unknown
+        self.robot_id = robot_id
         self.signature = signature
 
     @property
-    def unknown(self) -> int:
+    def robot_id(self) -> int:
         """ uint16: Last 2 bytes of head s/n? """
-        return self._unknown
+        return self._robot_id
 
-    @unknown.setter
-    def unknown(self, value: int) -> None:
-        self._unknown = validate_integer("unknown", value, 0, 65535)
+    @robot_id.setter
+    def robot_id(self, value: int) -> None:
+        self._robot_id = validate_integer("robot_id", value, 0, 65535)
 
     @property
     def signature(self) -> str:
@@ -6517,10 +7471,10 @@ class FirmwareSignature(Packet):
 
     def __repr__(self) -> str:
         return "{type}(" \
-               "unknown={unknown}, " \
+               "robot_id={robot_id}, " \
                "signature={signature})".format(
                 type=type(self).__name__,
-                unknown=self._unknown,
+                robot_id=self._robot_id,
                 signature=self._signature)
 
     def to_bytes(self) -> bytes:
@@ -6529,7 +7483,7 @@ class FirmwareSignature(Packet):
         return writer.dumps()
 
     def to_writer(self, writer: BinaryWriter) -> None:
-        writer.write(self._unknown, "H")
+        writer.write(self._robot_id, "H")
         writer.write_string(self._signature, "H")
 
     @classmethod
@@ -6540,10 +7494,10 @@ class FirmwareSignature(Packet):
 
     @classmethod
     def from_reader(cls, reader: BinaryReader) -> Self:
-        unknown = reader.read("H")
+        robot_id = reader.read("H")
         signature = reader.read_string("H")
         return cls(
-            unknown=unknown,
+            robot_id=robot_id,
             signature=signature)
 
 
@@ -7831,15 +8785,5444 @@ class ObjectAccel(Packet):
             accel_z=accel_z)
 
 
+class AdjustTimestamp(Packet):
+    """ Command 0x01. """
+
+    __slots__ = (
+        "_timestamp",  # uint32
+    )
+
+    _timestamp: int
+
+    def __init__(self,
+                 timestamp: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x01)
+        self.timestamp = timestamp
+
+    @property
+    def timestamp(self) -> int:
+        """ uint32 """
+        return self._timestamp
+
+    @timestamp.setter
+    def timestamp(self, value: int) -> None:
+        self._timestamp = validate_integer("timestamp", value, 0, 4294967295)
+
+    def __len__(self) -> int:
+        return \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "timestamp={timestamp})".format(
+                type=type(self).__name__,
+                timestamp=self._timestamp)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._timestamp, "L")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        timestamp = reader.read("L")
+        return cls(
+            timestamp=timestamp)
+
+
+class BackpackSetLayer(Packet):
+    """ Command 0x02. """
+
+    __slots__ = (
+        "_layer",  # uint8
+    )
+
+    _layer: int
+
+    def __init__(self,
+                 layer: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x02)
+        self.layer = layer
+
+    @property
+    def layer(self) -> int:
+        """ uint8 """
+        return self._layer
+
+    @layer.setter
+    def layer(self, value: int) -> None:
+        self._layer = validate_integer("layer", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "layer={layer})".format(
+                type=type(self).__name__,
+                layer=self._layer)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._layer, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        layer = reader.read("B")
+        return cls(
+            layer=layer)
+
+
+class KillBodyCode(Packet):
+    """ Command 0x06. """
+
+    __slots__ = (
+    )
+
+    def __init__(self) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x06)
+        pass
+
+    def __len__(self) -> int:
+        return 0
+
+    def __repr__(self) -> str:
+        return "{type}()".format(type=type(self).__name__)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        pass
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        del reader
+        return cls(
+            )
+
+
+class SetBodyRadioMode(Packet):
+    """ Command 0x07. """
+
+    __slots__ = (
+        "_radio_mode",  # uint8
+        "_wifi_channel",  # uint8
+    )
+
+    _radio_mode: int
+    _wifi_channel: int
+
+    def __init__(self,
+                 radio_mode: int = 0,
+                 wifi_channel: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x07)
+        self.radio_mode = radio_mode
+        self.wifi_channel = wifi_channel
+
+    @property
+    def radio_mode(self) -> int:
+        """ uint8 """
+        return self._radio_mode
+
+    @radio_mode.setter
+    def radio_mode(self, value: int) -> None:
+        self._radio_mode = validate_integer("radio_mode", value, 0, 255)
+
+    @property
+    def wifi_channel(self) -> int:
+        """ uint8 """
+        return self._wifi_channel
+
+    @wifi_channel.setter
+    def wifi_channel(self, value: int) -> None:
+        self._wifi_channel = validate_integer("wifi_channel", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "radio_mode={radio_mode}, " \
+               "wifi_channel={wifi_channel})".format(
+                type=type(self).__name__,
+                radio_mode=self._radio_mode,
+                wifi_channel=self._wifi_channel)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._radio_mode, "B")
+        writer.write(self._wifi_channel, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        radio_mode = reader.read("B")
+        wifi_channel = reader.read("B")
+        return cls(
+            radio_mode=radio_mode,
+            wifi_channel=wifi_channel)
+
+
+class ReadBodyStorage(Packet):
+    """ Command 0x0e. """
+
+    __slots__ = (
+        "_unknown0",  # uint8
+        "_unknown1",  # uint8
+    )
+
+    _unknown0: int
+    _unknown1: int
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x0e)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+
+    @property
+    def unknown0(self) -> int:
+        """ uint8 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 255)
+
+    @property
+    def unknown1(self) -> int:
+        """ uint8 """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: int) -> None:
+        self._unknown1 = validate_integer("unknown1", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "B")
+        writer.write(self._unknown1, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("B")
+        unknown1 = reader.read("B")
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1)
+
+
+class SendDTMCommand(Packet):
+    """ Command 0x12. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+        "_unknown1",  # int32
+        "_unknown2",  # int32
+        "_unknown3",  # int32
+    )
+
+    _unknown0: int
+    _unknown1: int
+    _unknown2: int
+    _unknown3: int
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: int = 0,
+                 unknown2: int = 0,
+                 unknown3: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x12)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.unknown2 = unknown2
+        self.unknown3 = unknown3
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    @property
+    def unknown1(self) -> int:
+        """ int32 """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: int) -> None:
+        self._unknown1 = validate_integer("unknown1", value, -2147483648, 2147483647)
+
+    @property
+    def unknown2(self) -> int:
+        """ int32 """
+        return self._unknown2
+
+    @unknown2.setter
+    def unknown2(self, value: int) -> None:
+        self._unknown2 = validate_integer("unknown2", value, -2147483648, 2147483647)
+
+    @property
+    def unknown3(self) -> int:
+        """ int32 """
+        return self._unknown3
+
+    @unknown3.setter
+    def unknown3(self, value: int) -> None:
+        self._unknown3 = validate_integer("unknown3", value, -2147483648, 2147483647)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            4 + \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "unknown2={unknown2}, " \
+               "unknown3={unknown3})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                unknown2=self._unknown2,
+                unknown3=self._unknown3)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+        writer.write(self._unknown1, "l")
+        writer.write(self._unknown2, "l")
+        writer.write(self._unknown3, "l")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        unknown1 = reader.read("l")
+        unknown2 = reader.read("l")
+        unknown3 = reader.read("l")
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            unknown2=unknown2,
+            unknown3=unknown3)
+
+
+class GetBodySerialNumber(Packet):
+    """ Command 0x24. """
+
+    __slots__ = (
+    )
+
+    def __init__(self) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x24)
+        pass
+
+    def __len__(self) -> int:
+        return 0
+
+    def __repr__(self) -> str:
+        return "{type}()".format(type=type(self).__name__)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        pass
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        del reader
+        return cls(
+            )
+
+
+class HeadAngleUpdate(Packet):
+    """ Command 0x38. """
+
+    __slots__ = (
+        "_angle_rad",  # float
+    )
+
+    _angle_rad: float
+
+    def __init__(self,
+                 angle_rad: float = 0.0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x38)
+        self.angle_rad = angle_rad
+
+    @property
+    def angle_rad(self) -> float:
+        """ float """
+        return self._angle_rad
+
+    @angle_rad.setter
+    def angle_rad(self, value: float) -> None:
+        self._angle_rad = validate_float("angle_rad", value)
+
+    def __len__(self) -> int:
+        return \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "angle_rad={angle_rad})".format(
+                type=type(self).__name__,
+                angle_rad=self._angle_rad)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._angle_rad, "f")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        angle_rad = reader.read("f")
+        return cls(
+            angle_rad=angle_rad)
+
+
+class TurnInPlaceAtAngularSpeed(Packet):
+    """ Command 0x3a. """
+
+    __slots__ = (
+        "_speed_rad_per_sec",  # float
+        "_accel_rad_per_sec2",  # float
+    )
+
+    _speed_rad_per_sec: float
+    _accel_rad_per_sec2: float
+
+    def __init__(self,
+                 speed_rad_per_sec: float = 0.0,
+                 accel_rad_per_sec2: float = 0.0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x3a)
+        self.speed_rad_per_sec = speed_rad_per_sec
+        self.accel_rad_per_sec2 = accel_rad_per_sec2
+
+    @property
+    def speed_rad_per_sec(self) -> float:
+        """ float """
+        return self._speed_rad_per_sec
+
+    @speed_rad_per_sec.setter
+    def speed_rad_per_sec(self, value: float) -> None:
+        self._speed_rad_per_sec = validate_float("speed_rad_per_sec", value)
+
+    @property
+    def accel_rad_per_sec2(self) -> float:
+        """ float """
+        return self._accel_rad_per_sec2
+
+    @accel_rad_per_sec2.setter
+    def accel_rad_per_sec2(self, value: float) -> None:
+        self._accel_rad_per_sec2 = validate_float("accel_rad_per_sec2", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "speed_rad_per_sec={speed_rad_per_sec}, " \
+               "accel_rad_per_sec2={accel_rad_per_sec2})".format(
+                type=type(self).__name__,
+                speed_rad_per_sec=self._speed_rad_per_sec,
+                accel_rad_per_sec2=self._accel_rad_per_sec2)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._speed_rad_per_sec, "f")
+        writer.write(self._accel_rad_per_sec2, "f")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        speed_rad_per_sec = reader.read("f")
+        accel_rad_per_sec2 = reader.read("f")
+        return cls(
+            speed_rad_per_sec=speed_rad_per_sec,
+            accel_rad_per_sec2=accel_rad_per_sec2)
+
+
+class PlaceObjectOnGround(Packet):
+    """ Command 0x44. """
+
+    __slots__ = (
+        "_unknown0",  # float
+        "_unknown1",  # float
+        "_unknown2",  # float
+        "_unknown3",  # float
+        "_unknown4",  # float
+        "_unknown5",  # float
+        "_unknown6",  # bool
+    )
+
+    _unknown0: float
+    _unknown1: float
+    _unknown2: float
+    _unknown3: float
+    _unknown4: float
+    _unknown5: float
+    _unknown6: bool
+
+    def __init__(self,
+                 unknown0: float = 0.0,
+                 unknown1: float = 0.0,
+                 unknown2: float = 0.0,
+                 unknown3: float = 0.0,
+                 unknown4: float = 0.0,
+                 unknown5: float = 0.0,
+                 unknown6: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x44)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.unknown2 = unknown2
+        self.unknown3 = unknown3
+        self.unknown4 = unknown4
+        self.unknown5 = unknown5
+        self.unknown6 = unknown6
+
+    @property
+    def unknown0(self) -> float:
+        """ float """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: float) -> None:
+        self._unknown0 = validate_float("unknown0", value)
+
+    @property
+    def unknown1(self) -> float:
+        """ float """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: float) -> None:
+        self._unknown1 = validate_float("unknown1", value)
+
+    @property
+    def unknown2(self) -> float:
+        """ float """
+        return self._unknown2
+
+    @unknown2.setter
+    def unknown2(self, value: float) -> None:
+        self._unknown2 = validate_float("unknown2", value)
+
+    @property
+    def unknown3(self) -> float:
+        """ float """
+        return self._unknown3
+
+    @unknown3.setter
+    def unknown3(self, value: float) -> None:
+        self._unknown3 = validate_float("unknown3", value)
+
+    @property
+    def unknown4(self) -> float:
+        """ float """
+        return self._unknown4
+
+    @unknown4.setter
+    def unknown4(self, value: float) -> None:
+        self._unknown4 = validate_float("unknown4", value)
+
+    @property
+    def unknown5(self) -> float:
+        """ float """
+        return self._unknown5
+
+    @unknown5.setter
+    def unknown5(self, value: float) -> None:
+        self._unknown5 = validate_float("unknown5", value)
+
+    @property
+    def unknown6(self) -> bool:
+        """ bool """
+        return self._unknown6
+
+    @unknown6.setter
+    def unknown6(self, value: bool) -> None:
+        self._unknown6 = validate_bool("unknown6", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            4 + \
+            4 + \
+            4 + \
+            4 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "unknown2={unknown2}, " \
+               "unknown3={unknown3}, " \
+               "unknown4={unknown4}, " \
+               "unknown5={unknown5}, " \
+               "unknown6={unknown6})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                unknown2=self._unknown2,
+                unknown3=self._unknown3,
+                unknown4=self._unknown4,
+                unknown5=self._unknown5,
+                unknown6=self._unknown6)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "f")
+        writer.write(self._unknown1, "f")
+        writer.write(self._unknown2, "f")
+        writer.write(self._unknown3, "f")
+        writer.write(self._unknown4, "f")
+        writer.write(self._unknown5, "f")
+        writer.write(int(self._unknown6), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("f")
+        unknown1 = reader.read("f")
+        unknown2 = reader.read("f")
+        unknown3 = reader.read("f")
+        unknown4 = reader.read("f")
+        unknown5 = reader.read("f")
+        unknown6 = bool(reader.read("b"))
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            unknown2=unknown2,
+            unknown3=unknown3,
+            unknown4=unknown4,
+            unknown5=unknown5,
+            unknown6=unknown6)
+
+
+class StartControllerTestMode(Packet):
+    """ Command 0x46. """
+
+    __slots__ = (
+        "_p1",  # int32
+        "_p2",  # int32
+        "_p3",  # int32
+        "_mode",  # uint8
+    )
+
+    _p1: int
+    _p2: int
+    _p3: int
+    _mode: int
+
+    def __init__(self,
+                 p1: int = 0,
+                 p2: int = 0,
+                 p3: int = 0,
+                 mode: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x46)
+        self.p1 = p1
+        self.p2 = p2
+        self.p3 = p3
+        self.mode = mode
+
+    @property
+    def p1(self) -> int:
+        """ int32 """
+        return self._p1
+
+    @p1.setter
+    def p1(self, value: int) -> None:
+        self._p1 = validate_integer("p1", value, -2147483648, 2147483647)
+
+    @property
+    def p2(self) -> int:
+        """ int32 """
+        return self._p2
+
+    @p2.setter
+    def p2(self, value: int) -> None:
+        self._p2 = validate_integer("p2", value, -2147483648, 2147483647)
+
+    @property
+    def p3(self) -> int:
+        """ int32 """
+        return self._p3
+
+    @p3.setter
+    def p3(self, value: int) -> None:
+        self._p3 = validate_integer("p3", value, -2147483648, 2147483647)
+
+    @property
+    def mode(self) -> int:
+        """ uint8 """
+        return self._mode
+
+    @mode.setter
+    def mode(self, value: int) -> None:
+        self._mode = validate_integer("mode", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            4 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "p1={p1}, " \
+               "p2={p2}, " \
+               "p3={p3}, " \
+               "mode={mode})".format(
+                type=type(self).__name__,
+                p1=self._p1,
+                p2=self._p2,
+                p3=self._p3,
+                mode=self._mode)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._p1, "l")
+        writer.write(self._p2, "l")
+        writer.write(self._p3, "l")
+        writer.write(self._mode, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        p1 = reader.read("l")
+        p2 = reader.read("l")
+        p3 = reader.read("l")
+        mode = reader.read("B")
+        return cls(
+            p1=p1,
+            p2=p2,
+            p3=p3,
+            mode=mode)
+
+
+class ControllerGains(Packet):
+    """ Command 0x47. """
+
+    __slots__ = (
+        "_kp",  # float
+        "_ki",  # float
+        "_kd",  # float
+        "_max_integral_error",  # float
+        "_controller",  # uint8
+    )
+
+    _kp: float
+    _ki: float
+    _kd: float
+    _max_integral_error: float
+    _controller: int
+
+    def __init__(self,
+                 kp: float = 0.0,
+                 ki: float = 0.0,
+                 kd: float = 0.0,
+                 max_integral_error: float = 0.0,
+                 controller: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x47)
+        self.kp = kp
+        self.ki = ki
+        self.kd = kd
+        self.max_integral_error = max_integral_error
+        self.controller = controller
+
+    @property
+    def kp(self) -> float:
+        """ float """
+        return self._kp
+
+    @kp.setter
+    def kp(self, value: float) -> None:
+        self._kp = validate_float("kp", value)
+
+    @property
+    def ki(self) -> float:
+        """ float """
+        return self._ki
+
+    @ki.setter
+    def ki(self, value: float) -> None:
+        self._ki = validate_float("ki", value)
+
+    @property
+    def kd(self) -> float:
+        """ float """
+        return self._kd
+
+    @kd.setter
+    def kd(self, value: float) -> None:
+        self._kd = validate_float("kd", value)
+
+    @property
+    def max_integral_error(self) -> float:
+        """ float """
+        return self._max_integral_error
+
+    @max_integral_error.setter
+    def max_integral_error(self, value: float) -> None:
+        self._max_integral_error = validate_float("max_integral_error", value)
+
+    @property
+    def controller(self) -> int:
+        """ uint8 """
+        return self._controller
+
+    @controller.setter
+    def controller(self, value: int) -> None:
+        self._controller = validate_integer("controller", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            4 + \
+            4 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "kp={kp}, " \
+               "ki={ki}, " \
+               "kd={kd}, " \
+               "max_integral_error={max_integral_error}, " \
+               "controller={controller})".format(
+                type=type(self).__name__,
+                kp=self._kp,
+                ki=self._ki,
+                kd=self._kd,
+                max_integral_error=self._max_integral_error,
+                controller=self._controller)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._kp, "f")
+        writer.write(self._ki, "f")
+        writer.write(self._kd, "f")
+        writer.write(self._max_integral_error, "f")
+        writer.write(self._controller, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        kp = reader.read("f")
+        ki = reader.read("f")
+        kd = reader.read("f")
+        max_integral_error = reader.read("f")
+        controller = reader.read("B")
+        return cls(
+            kp=kp,
+            ki=ki,
+            kd=kd,
+            max_integral_error=max_integral_error,
+            controller=controller)
+
+
+class IMURequest(Packet):
+    """ Command 0x4a. """
+
+    __slots__ = (
+        "_length_ms",  # uint32
+    )
+
+    _length_ms: int
+
+    def __init__(self,
+                 length_ms: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x4a)
+        # Duration of the stream of IMURawDataChunk, in milliseconds.
+        self.length_ms = length_ms
+
+    @property
+    def length_ms(self) -> int:
+        """ uint32: Duration of the stream of IMURawDataChunk, in milliseconds. """
+        return self._length_ms
+
+    @length_ms.setter
+    def length_ms(self, value: int) -> None:
+        self._length_ms = validate_integer("length_ms", value, 0, 4294967295)
+
+    def __len__(self) -> int:
+        return \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "length_ms={length_ms})".format(
+                type=type(self).__name__,
+                length_ms=self._length_ms)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._length_ms, "L")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        length_ms = reader.read("L")
+        return cls(
+            length_ms=length_ms)
+
+
+class ObjectBeingCarried(Packet):
+    """ Command 0x4e. """
+
+    __slots__ = (
+        "_object_id",  # uint32
+        "_carried",  # bool
+    )
+
+    _object_id: int
+    _carried: bool
+
+    def __init__(self,
+                 object_id: int = 0,
+                 carried: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x4e)
+        self.object_id = object_id
+        self.carried = carried
+
+    @property
+    def object_id(self) -> int:
+        """ uint32 """
+        return self._object_id
+
+    @object_id.setter
+    def object_id(self, value: int) -> None:
+        self._object_id = validate_integer("object_id", value, 0, 4294967295)
+
+    @property
+    def carried(self) -> bool:
+        """ bool """
+        return self._carried
+
+    @carried.setter
+    def carried(self, value: bool) -> None:
+        self._carried = validate_bool("carried", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "object_id={object_id}, " \
+               "carried={carried})".format(
+                type=type(self).__name__,
+                object_id=self._object_id,
+                carried=self._carried)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._object_id, "L")
+        writer.write(int(self._carried), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        object_id = reader.read("L")
+        carried = bool(reader.read("b"))
+        return cls(
+            object_id=object_id,
+            carried=carried)
+
+
+class EnableMotorPower(Packet):
+    """ Command 0x50. """
+
+    __slots__ = (
+        "_motor_id",  # MotorID
+        "_enable",  # bool
+    )
+
+    _motor_id: MotorID
+    _enable: bool
+
+    def __init__(self,
+                 motor_id: MotorID | int = 0,
+                 enable: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x50)
+        self.motor_id = MotorID(motor_id)
+        self.enable = enable
+
+    @property
+    def motor_id(self) -> MotorID:
+        """ MotorID """
+        return self._motor_id
+
+    @motor_id.setter
+    def motor_id(self, value: MotorID) -> None:
+        self._motor_id = value
+        validate_integer("motor_id", value.value, 0, 255)
+
+    @property
+    def enable(self) -> bool:
+        """ bool """
+        return self._enable
+
+    @enable.setter
+    def enable(self, value: bool) -> None:
+        self._enable = validate_bool("enable", value)
+
+    def __len__(self) -> int:
+        return \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "motor_id={motor_id}, " \
+               "enable={enable})".format(
+                type=type(self).__name__,
+                motor_id=self._motor_id,
+                enable=self._enable)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._motor_id.value, "B")
+        writer.write(int(self._enable), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        motor_id = reader.read("B")
+        enable = bool(reader.read("b"))
+        return cls(
+            motor_id=motor_id,
+            enable=enable)
+
+
+class SetMotionModelParams(Packet):
+    """ Command 0x51. """
+
+    __slots__ = (
+        "_slip_factor",  # float
+    )
+
+    _slip_factor: float
+
+    def __init__(self,
+                 slip_factor: float = 0.0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x51)
+        self.slip_factor = slip_factor
+
+    @property
+    def slip_factor(self) -> float:
+        """ float """
+        return self._slip_factor
+
+    @slip_factor.setter
+    def slip_factor(self, value: float) -> None:
+        self._slip_factor = validate_float("slip_factor", value)
+
+    def __len__(self) -> int:
+        return \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "slip_factor={slip_factor})".format(
+                type=type(self).__name__,
+                slip_factor=self._slip_factor)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._slip_factor, "f")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        slip_factor = reader.read("f")
+        return cls(
+            slip_factor=slip_factor)
+
+
+class EnterSleepMode(Packet):
+    """ Command 0x52. """
+
+    __slots__ = (
+    )
+
+    def __init__(self) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x52)
+        pass
+
+    def __len__(self) -> int:
+        return 0
+
+    def __repr__(self) -> str:
+        return "{type}()".format(type=type(self).__name__)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        pass
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        del reader
+        return cls(
+            )
+
+
+class PowerState(Packet):
+    """ Command 0x53. """
+
+    __slots__ = (
+        "_v_bat_fixed",  # int32
+        "_v_ext_fixed",  # int32
+        "_unused",  # int32
+        "_battery_level",  # uint8
+        "_on_charger",  # bool
+        "_is_charging",  # bool
+        "_operating_mode",  # uint8
+        "_charger_oos",  # bool
+    )
+
+    _v_bat_fixed: int
+    _v_ext_fixed: int
+    _unused: int
+    _battery_level: int
+    _on_charger: bool
+    _is_charging: bool
+    _operating_mode: int
+    _charger_oos: bool
+
+    def __init__(self,
+                 v_bat_fixed: int = 0,
+                 v_ext_fixed: int = 0,
+                 unused: int = 0,
+                 battery_level: int = 0,
+                 on_charger: bool = False,
+                 is_charging: bool = False,
+                 operating_mode: int = 0,
+                 charger_oos: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x53)
+        self.v_bat_fixed = v_bat_fixed
+        self.v_ext_fixed = v_ext_fixed
+        self.unused = unused
+        self.battery_level = battery_level
+        self.on_charger = on_charger
+        self.is_charging = is_charging
+        self.operating_mode = operating_mode
+        self.charger_oos = charger_oos
+
+    @property
+    def v_bat_fixed(self) -> int:
+        """ int32 """
+        return self._v_bat_fixed
+
+    @v_bat_fixed.setter
+    def v_bat_fixed(self, value: int) -> None:
+        self._v_bat_fixed = validate_integer("v_bat_fixed", value, -2147483648, 2147483647)
+
+    @property
+    def v_ext_fixed(self) -> int:
+        """ int32 """
+        return self._v_ext_fixed
+
+    @v_ext_fixed.setter
+    def v_ext_fixed(self, value: int) -> None:
+        self._v_ext_fixed = validate_integer("v_ext_fixed", value, -2147483648, 2147483647)
+
+    @property
+    def unused(self) -> int:
+        """ int32 """
+        return self._unused
+
+    @unused.setter
+    def unused(self, value: int) -> None:
+        self._unused = validate_integer("unused", value, -2147483648, 2147483647)
+
+    @property
+    def battery_level(self) -> int:
+        """ uint8 """
+        return self._battery_level
+
+    @battery_level.setter
+    def battery_level(self, value: int) -> None:
+        self._battery_level = validate_integer("battery_level", value, 0, 255)
+
+    @property
+    def on_charger(self) -> bool:
+        """ bool """
+        return self._on_charger
+
+    @on_charger.setter
+    def on_charger(self, value: bool) -> None:
+        self._on_charger = validate_bool("on_charger", value)
+
+    @property
+    def is_charging(self) -> bool:
+        """ bool """
+        return self._is_charging
+
+    @is_charging.setter
+    def is_charging(self, value: bool) -> None:
+        self._is_charging = validate_bool("is_charging", value)
+
+    @property
+    def operating_mode(self) -> int:
+        """ uint8 """
+        return self._operating_mode
+
+    @operating_mode.setter
+    def operating_mode(self, value: int) -> None:
+        self._operating_mode = validate_integer("operating_mode", value, 0, 255)
+
+    @property
+    def charger_oos(self) -> bool:
+        """ bool """
+        return self._charger_oos
+
+    @charger_oos.setter
+    def charger_oos(self, value: bool) -> None:
+        self._charger_oos = validate_bool("charger_oos", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            4 + \
+            1 + \
+            1 + \
+            1 + \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "v_bat_fixed={v_bat_fixed}, " \
+               "v_ext_fixed={v_ext_fixed}, " \
+               "unused={unused}, " \
+               "battery_level={battery_level}, " \
+               "on_charger={on_charger}, " \
+               "is_charging={is_charging}, " \
+               "operating_mode={operating_mode}, " \
+               "charger_oos={charger_oos})".format(
+                type=type(self).__name__,
+                v_bat_fixed=self._v_bat_fixed,
+                v_ext_fixed=self._v_ext_fixed,
+                unused=self._unused,
+                battery_level=self._battery_level,
+                on_charger=self._on_charger,
+                is_charging=self._is_charging,
+                operating_mode=self._operating_mode,
+                charger_oos=self._charger_oos)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._v_bat_fixed, "l")
+        writer.write(self._v_ext_fixed, "l")
+        writer.write(self._unused, "l")
+        writer.write(self._battery_level, "B")
+        writer.write(int(self._on_charger), "b")
+        writer.write(int(self._is_charging), "b")
+        writer.write(self._operating_mode, "B")
+        writer.write(int(self._charger_oos), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        v_bat_fixed = reader.read("l")
+        v_ext_fixed = reader.read("l")
+        unused = reader.read("l")
+        battery_level = reader.read("B")
+        on_charger = bool(reader.read("b"))
+        is_charging = bool(reader.read("b"))
+        operating_mode = reader.read("B")
+        charger_oos = bool(reader.read("b"))
+        return cls(
+            v_bat_fixed=v_bat_fixed,
+            v_ext_fixed=v_ext_fixed,
+            unused=unused,
+            battery_level=battery_level,
+            on_charger=on_charger,
+            is_charging=is_charging,
+            operating_mode=operating_mode,
+            charger_oos=charger_oos)
+
+
+class SetCliffDetectThreshold(Packet):
+    """ Command 0x54. """
+
+    __slots__ = (
+        "_threshold",  # uint16
+    )
+
+    _threshold: int
+
+    def __init__(self,
+                 threshold: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x54)
+        self.threshold = threshold
+
+    @property
+    def threshold(self) -> int:
+        """ uint16 """
+        return self._threshold
+
+    @threshold.setter
+    def threshold(self, value: int) -> None:
+        self._threshold = validate_integer("threshold", value, 0, 65535)
+
+    def __len__(self) -> int:
+        return \
+            2
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "threshold={threshold})".format(
+                type=type(self).__name__,
+                threshold=self._threshold)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._threshold, "H")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        threshold = reader.read("H")
+        return cls(
+            threshold=threshold)
+
+
+class EnableReadToolCodeMode(Packet):
+    """ Command 0x55. """
+
+    __slots__ = (
+        "_unknown0",  # float
+        "_unknown1",  # float
+        "_unknown2",  # bool
+    )
+
+    _unknown0: float
+    _unknown1: float
+    _unknown2: bool
+
+    def __init__(self,
+                 unknown0: float = 0.0,
+                 unknown1: float = 0.0,
+                 unknown2: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x55)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.unknown2 = unknown2
+
+    @property
+    def unknown0(self) -> float:
+        """ float """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: float) -> None:
+        self._unknown0 = validate_float("unknown0", value)
+
+    @property
+    def unknown1(self) -> float:
+        """ float """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: float) -> None:
+        self._unknown1 = validate_float("unknown1", value)
+
+    @property
+    def unknown2(self) -> bool:
+        """ bool """
+        return self._unknown2
+
+    @unknown2.setter
+    def unknown2(self, value: bool) -> None:
+        self._unknown2 = validate_bool("unknown2", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "unknown2={unknown2})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                unknown2=self._unknown2)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "f")
+        writer.write(self._unknown1, "f")
+        writer.write(int(self._unknown2), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("f")
+        unknown1 = reader.read("f")
+        unknown2 = bool(reader.read("b"))
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            unknown2=unknown2)
+
+
+class RollActionParams(Packet):
+    """ Command 0x59. """
+
+    __slots__ = (
+        "_lift_height_mm",  # float
+        "_drive_speed_mmps",  # float
+        "_drive_accel_mmps2",  # float
+        "_drive_duration_ms",  # uint32
+        "_back_up_dist_mm",  # float
+    )
+
+    _lift_height_mm: float
+    _drive_speed_mmps: float
+    _drive_accel_mmps2: float
+    _drive_duration_ms: int
+    _back_up_dist_mm: float
+
+    def __init__(self,
+                 lift_height_mm: float = 0.0,
+                 drive_speed_mmps: float = 0.0,
+                 drive_accel_mmps2: float = 0.0,
+                 drive_duration_ms: int = 0,
+                 back_up_dist_mm: float = 0.0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x59)
+        self.lift_height_mm = lift_height_mm
+        self.drive_speed_mmps = drive_speed_mmps
+        self.drive_accel_mmps2 = drive_accel_mmps2
+        self.drive_duration_ms = drive_duration_ms
+        self.back_up_dist_mm = back_up_dist_mm
+
+    @property
+    def lift_height_mm(self) -> float:
+        """ float """
+        return self._lift_height_mm
+
+    @lift_height_mm.setter
+    def lift_height_mm(self, value: float) -> None:
+        self._lift_height_mm = validate_float("lift_height_mm", value)
+
+    @property
+    def drive_speed_mmps(self) -> float:
+        """ float """
+        return self._drive_speed_mmps
+
+    @drive_speed_mmps.setter
+    def drive_speed_mmps(self, value: float) -> None:
+        self._drive_speed_mmps = validate_float("drive_speed_mmps", value)
+
+    @property
+    def drive_accel_mmps2(self) -> float:
+        """ float """
+        return self._drive_accel_mmps2
+
+    @drive_accel_mmps2.setter
+    def drive_accel_mmps2(self, value: float) -> None:
+        self._drive_accel_mmps2 = validate_float("drive_accel_mmps2", value)
+
+    @property
+    def drive_duration_ms(self) -> int:
+        """ uint32 """
+        return self._drive_duration_ms
+
+    @drive_duration_ms.setter
+    def drive_duration_ms(self, value: int) -> None:
+        self._drive_duration_ms = validate_integer("drive_duration_ms", value, 0, 4294967295)
+
+    @property
+    def back_up_dist_mm(self) -> float:
+        """ float """
+        return self._back_up_dist_mm
+
+    @back_up_dist_mm.setter
+    def back_up_dist_mm(self, value: float) -> None:
+        self._back_up_dist_mm = validate_float("back_up_dist_mm", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            4 + \
+            4 + \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "lift_height_mm={lift_height_mm}, " \
+               "drive_speed_mmps={drive_speed_mmps}, " \
+               "drive_accel_mmps2={drive_accel_mmps2}, " \
+               "drive_duration_ms={drive_duration_ms}, " \
+               "back_up_dist_mm={back_up_dist_mm})".format(
+                type=type(self).__name__,
+                lift_height_mm=self._lift_height_mm,
+                drive_speed_mmps=self._drive_speed_mmps,
+                drive_accel_mmps2=self._drive_accel_mmps2,
+                drive_duration_ms=self._drive_duration_ms,
+                back_up_dist_mm=self._back_up_dist_mm)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._lift_height_mm, "f")
+        writer.write(self._drive_speed_mmps, "f")
+        writer.write(self._drive_accel_mmps2, "f")
+        writer.write(self._drive_duration_ms, "L")
+        writer.write(self._back_up_dist_mm, "f")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        lift_height_mm = reader.read("f")
+        drive_speed_mmps = reader.read("f")
+        drive_accel_mmps2 = reader.read("f")
+        drive_duration_ms = reader.read("L")
+        back_up_dist_mm = reader.read("f")
+        return cls(
+            lift_height_mm=lift_height_mm,
+            drive_speed_mmps=drive_speed_mmps,
+            drive_accel_mmps2=drive_accel_mmps2,
+            drive_duration_ms=drive_duration_ms,
+            back_up_dist_mm=back_up_dist_mm)
+
+
+class CameraFOVInfo(Packet):
+    """ Command 0x5a. """
+
+    __slots__ = (
+        "_unknown0",  # float
+        "_unknown1",  # float
+    )
+
+    _unknown0: float
+    _unknown1: float
+
+    def __init__(self,
+                 unknown0: float = 0.0,
+                 unknown1: float = 0.0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x5a)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+
+    @property
+    def unknown0(self) -> float:
+        """ float """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: float) -> None:
+        self._unknown0 = validate_float("unknown0", value)
+
+    @property
+    def unknown1(self) -> float:
+        """ float """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: float) -> None:
+        self._unknown1 = validate_float("unknown1", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "f")
+        writer.write(self._unknown1, "f")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("f")
+        unknown1 = reader.read("f")
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1)
+
+
+class ForceDelocalizeSimulatedRobot(Packet):
+    """ Command 0x61. """
+
+    __slots__ = (
+    )
+
+    def __init__(self) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x61)
+        pass
+
+    def __len__(self) -> int:
+        return 0
+
+    def __repr__(self) -> str:
+        return "{type}()".format(type=type(self).__name__)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        pass
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        del reader
+        return cls(
+            )
+
+
+class ObjectConnectionStateToRobot(Packet):
+    """ Command 0x62. """
+
+    __slots__ = (
+        "_object_id",  # uint32
+        "_factory_id",  # uint32
+        "_object_type",  # int32
+        "_connected",  # bool
+    )
+
+    _object_id: int
+    _factory_id: int
+    _object_type: int
+    _connected: bool
+
+    def __init__(self,
+                 object_id: int = 0,
+                 factory_id: int = 0,
+                 object_type: int = 0,
+                 connected: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x62)
+        self.object_id = object_id
+        self.factory_id = factory_id
+        self.object_type = object_type
+        self.connected = connected
+
+    @property
+    def object_id(self) -> int:
+        """ uint32 """
+        return self._object_id
+
+    @object_id.setter
+    def object_id(self, value: int) -> None:
+        self._object_id = validate_integer("object_id", value, 0, 4294967295)
+
+    @property
+    def factory_id(self) -> int:
+        """ uint32 """
+        return self._factory_id
+
+    @factory_id.setter
+    def factory_id(self, value: int) -> None:
+        self._factory_id = validate_integer("factory_id", value, 0, 4294967295)
+
+    @property
+    def object_type(self) -> int:
+        """ int32 """
+        return self._object_type
+
+    @object_type.setter
+    def object_type(self, value: int) -> None:
+        self._object_type = validate_integer("object_type", value, -2147483648, 2147483647)
+
+    @property
+    def connected(self) -> bool:
+        """ bool """
+        return self._connected
+
+    @connected.setter
+    def connected(self, value: bool) -> None:
+        self._connected = validate_bool("connected", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            4 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "object_id={object_id}, " \
+               "factory_id={factory_id}, " \
+               "object_type={object_type}, " \
+               "connected={connected})".format(
+                type=type(self).__name__,
+                object_id=self._object_id,
+                factory_id=self._factory_id,
+                object_type=self._object_type,
+                connected=self._connected)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._object_id, "L")
+        writer.write(self._factory_id, "L")
+        writer.write(self._object_type, "l")
+        writer.write(int(self._connected), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        object_id = reader.read("L")
+        factory_id = reader.read("L")
+        object_type = reader.read("l")
+        connected = bool(reader.read("b"))
+        return cls(
+            object_id=object_id,
+            factory_id=factory_id,
+            object_type=object_type,
+            connected=connected)
+
+
+class EnableBraceWhenFalling(Packet):
+    """ Command 0x63. """
+
+    __slots__ = (
+        "_enable",  # bool
+    )
+
+    _enable: bool
+
+    def __init__(self,
+                 enable: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x63)
+        self.enable = enable
+
+    @property
+    def enable(self) -> bool:
+        """ bool """
+        return self._enable
+
+    @enable.setter
+    def enable(self, value: bool) -> None:
+        self._enable = validate_bool("enable", value)
+
+    def __len__(self) -> int:
+        return \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "enable={enable})".format(
+                type=type(self).__name__,
+                enable=self._enable)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(int(self._enable), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        enable = bool(reader.read("b"))
+        return cls(
+            enable=enable)
+
+
+class GenerateTestTone(Packet):
+    """ Command 0x65. """
+
+    __slots__ = (
+    )
+
+    def __init__(self) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x65)
+        pass
+
+    def __len__(self) -> int:
+        return 0
+
+    def __repr__(self) -> str:
+        return "{type}()".format(type=type(self).__name__)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        pass
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        del reader
+        return cls(
+            )
+
+
+class RequestCrashReports(Packet):
+    """ Command 0x80. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+    )
+
+    _unknown0: int
+
+    def __init__(self,
+                 unknown0: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x80)
+        self.unknown0 = unknown0
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    def __len__(self) -> int:
+        return \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        return cls(
+            unknown0=unknown0)
+
+
+class EnableWiFiTelemetry(Packet):
+    """ Command 0x82. """
+
+    __slots__ = (
+    )
+
+    def __init__(self) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x82)
+        pass
+
+    def __len__(self) -> int:
+        return 0
+
+    def __repr__(self) -> str:
+        return "{type}()".format(type=type(self).__name__)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        pass
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        del reader
+        return cls(
+            )
+
+
+class DebugSetRTTO(Packet):
+    """ Command 0x89. """
+
+    __slots__ = (
+        "_unknown0",  # uint16
+    )
+
+    _unknown0: int
+
+    def __init__(self,
+                 unknown0: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x89)
+        self.unknown0 = unknown0
+
+    @property
+    def unknown0(self) -> int:
+        """ uint16 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 65535)
+
+    def __len__(self) -> int:
+        return \
+            2
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "H")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("H")
+        return cls(
+            unknown0=unknown0)
+
+
+class AnimEventToRTIP(Packet):
+    """ Command 0x96. """
+
+    __slots__ = (
+        "_unknown0",  # uint8
+        "_unknown1",  # uint8
+    )
+
+    _unknown0: int
+    _unknown1: int
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x96)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+
+    @property
+    def unknown0(self) -> int:
+        """ uint8 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 255)
+
+    @property
+    def unknown1(self) -> int:
+        """ uint8 """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: int) -> None:
+        self._unknown1 = validate_integer("unknown1", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "B")
+        writer.write(self._unknown1, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("B")
+        unknown1 = reader.read("B")
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1)
+
+
+class EnterFactoryTestMode(Packet):
+    """ Command 0xa2. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+        "_unknown1",  # int32
+    )
+
+    _unknown0: int
+    _unknown1: int
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xa2)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    @property
+    def unknown1(self) -> int:
+        """ int32 """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: int) -> None:
+        self._unknown1 = validate_integer("unknown1", value, -2147483648, 2147483647)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+        writer.write(self._unknown1, "l")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        unknown1 = reader.read("l")
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1)
+
+
+class DisplayNumber(Packet):
+    """ Command 0xa3. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+        "_unknown1",  # uint8
+        "_unknown2",  # uint8
+        "_unknown3",  # uint8
+    )
+
+    _unknown0: int
+    _unknown1: int
+    _unknown2: int
+    _unknown3: int
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: int = 0,
+                 unknown2: int = 0,
+                 unknown3: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xa3)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.unknown2 = unknown2
+        self.unknown3 = unknown3
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    @property
+    def unknown1(self) -> int:
+        """ uint8 """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: int) -> None:
+        self._unknown1 = validate_integer("unknown1", value, 0, 255)
+
+    @property
+    def unknown2(self) -> int:
+        """ uint8 """
+        return self._unknown2
+
+    @unknown2.setter
+    def unknown2(self, value: int) -> None:
+        self._unknown2 = validate_integer("unknown2", value, 0, 255)
+
+    @property
+    def unknown3(self) -> int:
+        """ uint8 """
+        return self._unknown3
+
+    @unknown3.setter
+    def unknown3(self, value: int) -> None:
+        self._unknown3 = validate_integer("unknown3", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            1 + \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "unknown2={unknown2}, " \
+               "unknown3={unknown3})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                unknown2=self._unknown2,
+                unknown3=self._unknown3)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+        writer.write(self._unknown1, "B")
+        writer.write(self._unknown2, "B")
+        writer.write(self._unknown3, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        unknown1 = reader.read("B")
+        unknown2 = reader.read("B")
+        unknown3 = reader.read("B")
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            unknown2=unknown2,
+            unknown3=unknown3)
+
+
+class BodySerialNumber(Packet):
+    """ Command 0xa5. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+    )
+
+    _unknown0: int
+
+    def __init__(self,
+                 unknown0: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xa5)
+        self.unknown0 = unknown0
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    def __len__(self) -> int:
+        return \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        return cls(
+            unknown0=unknown0)
+
+
+class AppConnectConfigFlags(Packet):
+    """ Command 0xab. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+        "_unknown1",  # int32
+        "_unknown2",  # int16
+        "_unknown3",  # uint8
+        "_unknown4",  # uint8
+        "_unknown5",  # uint8
+        "_unknown6",  # uint8
+        "_unknown7",  # uint8
+        "_unknown8",  # uint8
+        "_unknown9",  # uint8
+    )
+
+    _unknown0: int
+    _unknown1: int
+    _unknown2: int
+    _unknown3: int
+    _unknown4: int
+    _unknown5: int
+    _unknown6: int
+    _unknown7: int
+    _unknown8: int
+    _unknown9: int
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: int = 0,
+                 unknown2: int = 0,
+                 unknown3: int = 0,
+                 unknown4: int = 0,
+                 unknown5: int = 0,
+                 unknown6: int = 0,
+                 unknown7: int = 0,
+                 unknown8: int = 0,
+                 unknown9: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xab)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.unknown2 = unknown2
+        self.unknown3 = unknown3
+        self.unknown4 = unknown4
+        self.unknown5 = unknown5
+        self.unknown6 = unknown6
+        self.unknown7 = unknown7
+        self.unknown8 = unknown8
+        self.unknown9 = unknown9
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    @property
+    def unknown1(self) -> int:
+        """ int32 """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: int) -> None:
+        self._unknown1 = validate_integer("unknown1", value, -2147483648, 2147483647)
+
+    @property
+    def unknown2(self) -> int:
+        """ int16 """
+        return self._unknown2
+
+    @unknown2.setter
+    def unknown2(self, value: int) -> None:
+        self._unknown2 = validate_integer("unknown2", value, -32768, 32767)
+
+    @property
+    def unknown3(self) -> int:
+        """ uint8 """
+        return self._unknown3
+
+    @unknown3.setter
+    def unknown3(self, value: int) -> None:
+        self._unknown3 = validate_integer("unknown3", value, 0, 255)
+
+    @property
+    def unknown4(self) -> int:
+        """ uint8 """
+        return self._unknown4
+
+    @unknown4.setter
+    def unknown4(self, value: int) -> None:
+        self._unknown4 = validate_integer("unknown4", value, 0, 255)
+
+    @property
+    def unknown5(self) -> int:
+        """ uint8 """
+        return self._unknown5
+
+    @unknown5.setter
+    def unknown5(self, value: int) -> None:
+        self._unknown5 = validate_integer("unknown5", value, 0, 255)
+
+    @property
+    def unknown6(self) -> int:
+        """ uint8 """
+        return self._unknown6
+
+    @unknown6.setter
+    def unknown6(self, value: int) -> None:
+        self._unknown6 = validate_integer("unknown6", value, 0, 255)
+
+    @property
+    def unknown7(self) -> int:
+        """ uint8 """
+        return self._unknown7
+
+    @unknown7.setter
+    def unknown7(self, value: int) -> None:
+        self._unknown7 = validate_integer("unknown7", value, 0, 255)
+
+    @property
+    def unknown8(self) -> int:
+        """ uint8 """
+        return self._unknown8
+
+    @unknown8.setter
+    def unknown8(self, value: int) -> None:
+        self._unknown8 = validate_integer("unknown8", value, 0, 255)
+
+    @property
+    def unknown9(self) -> int:
+        """ uint8 """
+        return self._unknown9
+
+    @unknown9.setter
+    def unknown9(self, value: int) -> None:
+        self._unknown9 = validate_integer("unknown9", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            2 + \
+            1 + \
+            1 + \
+            1 + \
+            1 + \
+            1 + \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "unknown2={unknown2}, " \
+               "unknown3={unknown3}, " \
+               "unknown4={unknown4}, " \
+               "unknown5={unknown5}, " \
+               "unknown6={unknown6}, " \
+               "unknown7={unknown7}, " \
+               "unknown8={unknown8}, " \
+               "unknown9={unknown9})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                unknown2=self._unknown2,
+                unknown3=self._unknown3,
+                unknown4=self._unknown4,
+                unknown5=self._unknown5,
+                unknown6=self._unknown6,
+                unknown7=self._unknown7,
+                unknown8=self._unknown8,
+                unknown9=self._unknown9)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+        writer.write(self._unknown1, "l")
+        writer.write(self._unknown2, "h")
+        writer.write(self._unknown3, "B")
+        writer.write(self._unknown4, "B")
+        writer.write(self._unknown5, "B")
+        writer.write(self._unknown6, "B")
+        writer.write(self._unknown7, "B")
+        writer.write(self._unknown8, "B")
+        writer.write(self._unknown9, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        unknown1 = reader.read("l")
+        unknown2 = reader.read("h")
+        unknown3 = reader.read("B")
+        unknown4 = reader.read("B")
+        unknown5 = reader.read("B")
+        unknown6 = reader.read("B")
+        unknown7 = reader.read("B")
+        unknown8 = reader.read("B")
+        unknown9 = reader.read("B")
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            unknown2=unknown2,
+            unknown3=unknown3,
+            unknown4=unknown4,
+            unknown5=unknown5,
+            unknown6=unknown6,
+            unknown7=unknown7,
+            unknown8=unknown8,
+            unknown9=unknown9)
+
+
+class AppConnectConfigIPInfo(Packet):
+    """ Command 0xac. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+        "_unknown1",  # int32
+        "_unknown2",  # int32
+        "_unknown3",  # uint8
+    )
+
+    _unknown0: int
+    _unknown1: int
+    _unknown2: int
+    _unknown3: int
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: int = 0,
+                 unknown2: int = 0,
+                 unknown3: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xac)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.unknown2 = unknown2
+        self.unknown3 = unknown3
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    @property
+    def unknown1(self) -> int:
+        """ int32 """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: int) -> None:
+        self._unknown1 = validate_integer("unknown1", value, -2147483648, 2147483647)
+
+    @property
+    def unknown2(self) -> int:
+        """ int32 """
+        return self._unknown2
+
+    @unknown2.setter
+    def unknown2(self, value: int) -> None:
+        self._unknown2 = validate_integer("unknown2", value, -2147483648, 2147483647)
+
+    @property
+    def unknown3(self) -> int:
+        """ uint8 """
+        return self._unknown3
+
+    @unknown3.setter
+    def unknown3(self, value: int) -> None:
+        self._unknown3 = validate_integer("unknown3", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            4 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "unknown2={unknown2}, " \
+               "unknown3={unknown3})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                unknown2=self._unknown2,
+                unknown3=self._unknown3)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+        writer.write(self._unknown1, "l")
+        writer.write(self._unknown2, "l")
+        writer.write(self._unknown3, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        unknown1 = reader.read("l")
+        unknown2 = reader.read("l")
+        unknown3 = reader.read("B")
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            unknown2=unknown2,
+            unknown3=unknown3)
+
+
+class AppConnectGetRobotIP(Packet):
+    """ Command 0xad. """
+
+    __slots__ = (
+        "_unknown0",  # uint8
+    )
+
+    _unknown0: int
+
+    def __init__(self,
+                 unknown0: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xad)
+        self.unknown0 = unknown0
+
+    @property
+    def unknown0(self) -> int:
+        """ uint8 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("B")
+        return cls(
+            unknown0=unknown0)
+
+
+class MainCycleTimeError(Packet):
+    """ Command 0xb2. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+        "_unknown1",  # int32
+        "_unknown2",  # int32
+        "_unknown3",  # int32
+    )
+
+    _unknown0: int
+    _unknown1: int
+    _unknown2: int
+    _unknown3: int
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: int = 0,
+                 unknown2: int = 0,
+                 unknown3: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xb2)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.unknown2 = unknown2
+        self.unknown3 = unknown3
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    @property
+    def unknown1(self) -> int:
+        """ int32 """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: int) -> None:
+        self._unknown1 = validate_integer("unknown1", value, -2147483648, 2147483647)
+
+    @property
+    def unknown2(self) -> int:
+        """ int32 """
+        return self._unknown2
+
+    @unknown2.setter
+    def unknown2(self, value: int) -> None:
+        self._unknown2 = validate_integer("unknown2", value, -2147483648, 2147483647)
+
+    @property
+    def unknown3(self) -> int:
+        """ int32 """
+        return self._unknown3
+
+    @unknown3.setter
+    def unknown3(self, value: int) -> None:
+        self._unknown3 = validate_integer("unknown3", value, -2147483648, 2147483647)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            4 + \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "unknown2={unknown2}, " \
+               "unknown3={unknown3})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                unknown2=self._unknown2,
+                unknown3=self._unknown3)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+        writer.write(self._unknown1, "l")
+        writer.write(self._unknown2, "l")
+        writer.write(self._unknown3, "l")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        unknown1 = reader.read("l")
+        unknown2 = reader.read("l")
+        unknown3 = reader.read("l")
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            unknown2=unknown2,
+            unknown3=unknown3)
+
+
+class RampTraverseStart(Packet):
+    """ Command 0xba. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+    )
+
+    _unknown0: int
+
+    def __init__(self,
+                 unknown0: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xba)
+        self.unknown0 = unknown0
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    def __len__(self) -> int:
+        return \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        return cls(
+            unknown0=unknown0)
+
+
+class RampTraverseComplete(Packet):
+    """ Command 0xbb. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+        "_unknown1",  # bool
+    )
+
+    _unknown0: int
+    _unknown1: bool
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xbb)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    @property
+    def unknown1(self) -> bool:
+        """ bool """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: bool) -> None:
+        self._unknown1 = validate_bool("unknown1", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+        writer.write(int(self._unknown1), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        unknown1 = bool(reader.read("b"))
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1)
+
+
+class BridgeTraverseStart(Packet):
+    """ Command 0xbc. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+    )
+
+    _unknown0: int
+
+    def __init__(self,
+                 unknown0: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xbc)
+        self.unknown0 = unknown0
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    def __len__(self) -> int:
+        return \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        return cls(
+            unknown0=unknown0)
+
+
+class BridgeTraverseComplete(Packet):
+    """ Command 0xbd. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+        "_unknown1",  # bool
+    )
+
+    _unknown0: int
+    _unknown1: bool
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xbd)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    @property
+    def unknown1(self) -> bool:
+        """ bool """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: bool) -> None:
+        self._unknown1 = validate_bool("unknown1", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+        writer.write(int(self._unknown1), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        unknown1 = bool(reader.read("b"))
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1)
+
+
+class CliffEvent(Packet):
+    """ Command 0xc0. """
+
+    __slots__ = (
+        "_timestamp",  # uint32
+        "_detected_flags",  # uint8
+        "_did_stop_for_cliff",  # bool
+    )
+
+    _timestamp: int
+    _detected_flags: int
+    _did_stop_for_cliff: bool
+
+    def __init__(self,
+                 timestamp: int = 0,
+                 detected_flags: int = 0,
+                 did_stop_for_cliff: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xc0)
+        self.timestamp = timestamp
+        self.detected_flags = detected_flags
+        self.did_stop_for_cliff = did_stop_for_cliff
+
+    @property
+    def timestamp(self) -> int:
+        """ uint32 """
+        return self._timestamp
+
+    @timestamp.setter
+    def timestamp(self, value: int) -> None:
+        self._timestamp = validate_integer("timestamp", value, 0, 4294967295)
+
+    @property
+    def detected_flags(self) -> int:
+        """ uint8 """
+        return self._detected_flags
+
+    @detected_flags.setter
+    def detected_flags(self, value: int) -> None:
+        self._detected_flags = validate_integer("detected_flags", value, 0, 255)
+
+    @property
+    def did_stop_for_cliff(self) -> bool:
+        """ bool """
+        return self._did_stop_for_cliff
+
+    @did_stop_for_cliff.setter
+    def did_stop_for_cliff(self, value: bool) -> None:
+        self._did_stop_for_cliff = validate_bool("did_stop_for_cliff", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "timestamp={timestamp}, " \
+               "detected_flags={detected_flags}, " \
+               "did_stop_for_cliff={did_stop_for_cliff})".format(
+                type=type(self).__name__,
+                timestamp=self._timestamp,
+                detected_flags=self._detected_flags,
+                did_stop_for_cliff=self._did_stop_for_cliff)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._timestamp, "L")
+        writer.write(self._detected_flags, "B")
+        writer.write(int(self._did_stop_for_cliff), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        timestamp = reader.read("L")
+        detected_flags = reader.read("B")
+        did_stop_for_cliff = bool(reader.read("b"))
+        return cls(
+            timestamp=timestamp,
+            detected_flags=detected_flags,
+            did_stop_for_cliff=did_stop_for_cliff)
+
+
+class PotentialCliff(Packet):
+    """ Command 0xc1. """
+
+    __slots__ = (
+    )
+
+    def __init__(self) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xc1)
+        pass
+
+    def __len__(self) -> int:
+        return 0
+
+    def __repr__(self) -> str:
+        return "{type}()".format(type=type(self).__name__)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        pass
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        del reader
+        return cls(
+            )
+
+
+class RobotStopped(Packet):
+    """ Command 0xd4. """
+
+    __slots__ = (
+        "_unknown0",  # uint8
+    )
+
+    _unknown0: int
+
+    def __init__(self,
+                 unknown0: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xd4)
+        self.unknown0 = unknown0
+
+    @property
+    def unknown0(self) -> int:
+        """ uint8 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("B")
+        return cls(
+            unknown0=unknown0)
+
+
+class FactoryTestParameter(Packet):
+    """ Command 0xd6. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+    )
+
+    _unknown0: int
+
+    def __init__(self,
+                 unknown0: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xd6)
+        self.unknown0 = unknown0
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    def __len__(self) -> int:
+        return \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        return cls(
+            unknown0=unknown0)
+
+
+class MotorAutoEnabled(Packet):
+    """ The robot disabled or re-enabled the head or lift motor, e.g. to protect a blocked motor. """
+
+    __slots__ = (
+        "_motor_id",  # MotorID
+        "_enabled",  # bool
+    )
+
+    _motor_id: MotorID
+    _enabled: bool
+
+    def __init__(self,
+                 motor_id: MotorID | int = 0,
+                 enabled: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xd8)
+        self.motor_id = MotorID(motor_id)
+        self.enabled = enabled
+
+    @property
+    def motor_id(self) -> MotorID:
+        """ MotorID """
+        return self._motor_id
+
+    @motor_id.setter
+    def motor_id(self, value: MotorID) -> None:
+        self._motor_id = value
+        validate_integer("motor_id", value.value, 0, 255)
+
+    @property
+    def enabled(self) -> bool:
+        """ bool """
+        return self._enabled
+
+    @enabled.setter
+    def enabled(self, value: bool) -> None:
+        self._enabled = validate_bool("enabled", value)
+
+    def __len__(self) -> int:
+        return \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "motor_id={motor_id}, " \
+               "enabled={enabled})".format(
+                type=type(self).__name__,
+                motor_id=self._motor_id,
+                enabled=self._enabled)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._motor_id.value, "B")
+        writer.write(int(self._enabled), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        motor_id = reader.read("B")
+        enabled = bool(reader.read("b"))
+        return cls(
+            motor_id=motor_id,
+            enabled=enabled)
+
+
+class RobotErrorReport(Packet):
+    """ Command 0xd9. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+        "_unknown1",  # bool
+    )
+
+    _unknown0: int
+    _unknown1: bool
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xd9)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    @property
+    def unknown1(self) -> bool:
+        """ bool """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: bool) -> None:
+        self._unknown1 = validate_bool("unknown1", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+        writer.write(int(self._unknown1), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        unknown1 = bool(reader.read("b"))
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1)
+
+
+class IMUTemperature(Packet):
+    """ Command 0xdc. """
+
+    __slots__ = (
+        "_temperature_degc",  # float
+    )
+
+    _temperature_degc: float
+
+    def __init__(self,
+                 temperature_degc: float = 0.0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xdc)
+        self.temperature_degc = temperature_degc
+
+    @property
+    def temperature_degc(self) -> float:
+        """ float """
+        return self._temperature_degc
+
+    @temperature_degc.setter
+    def temperature_degc(self, value: float) -> None:
+        self._temperature_degc = validate_float("temperature_degc", value)
+
+    def __len__(self) -> int:
+        return \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "temperature_degc={temperature_degc})".format(
+                type=type(self).__name__,
+                temperature_degc=self._temperature_degc)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._temperature_degc, "f")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        temperature_degc = reader.read("f")
+        return cls(
+            temperature_degc=temperature_degc)
+
+
+class WiFiFlashID(Packet):
+    """ Command 0xec. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+    )
+
+    _unknown0: int
+
+    def __init__(self,
+                 unknown0: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xec)
+        self.unknown0 = unknown0
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    def __len__(self) -> int:
+        return \
+            4
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        return cls(
+            unknown0=unknown0)
+
+
+class IMURawDataChunk(Packet):
+    """ Command 0xc7. """
+
+    __slots__ = (
+        "_gyro_x",  # int16
+        "_gyro_y",  # int16
+        "_gyro_z",  # int16
+        "_accel_x",  # int16
+        "_accel_y",  # int16
+        "_accel_z",  # int16
+        "_order",  # uint8
+        "_timestamp",  # uint8
+    )
+
+    _gyro_x: int
+    _gyro_y: int
+    _gyro_z: int
+    _accel_x: int
+    _accel_y: int
+    _accel_z: int
+    _order: int
+    _timestamp: int
+
+    def __init__(self,
+                 gyro_x: int = 0,
+                 gyro_y: int = 0,
+                 gyro_z: int = 0,
+                 accel_x: int = 0,
+                 accel_y: int = 0,
+                 accel_z: int = 0,
+                 order: int = 0,
+                 timestamp: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xc7)
+        # Raw value.
+        self.gyro_x = gyro_x
+        # Raw value.
+        self.gyro_y = gyro_y
+        # Raw value.
+        self.gyro_z = gyro_z
+        # Raw value, about 10450 for 1 g.
+        self.accel_x = accel_x
+        # Raw value, about 10450 for 1 g.
+        self.accel_y = accel_y
+        # Raw value, about 10450 for 1 g.
+        self.accel_z = accel_z
+        self.order = order
+        self.timestamp = timestamp
+
+    @property
+    def gyro_x(self) -> int:
+        """ int16: Raw value. """
+        return self._gyro_x
+
+    @gyro_x.setter
+    def gyro_x(self, value: int) -> None:
+        self._gyro_x = validate_integer("gyro_x", value, -32768, 32767)
+
+    @property
+    def gyro_y(self) -> int:
+        """ int16: Raw value. """
+        return self._gyro_y
+
+    @gyro_y.setter
+    def gyro_y(self, value: int) -> None:
+        self._gyro_y = validate_integer("gyro_y", value, -32768, 32767)
+
+    @property
+    def gyro_z(self) -> int:
+        """ int16: Raw value. """
+        return self._gyro_z
+
+    @gyro_z.setter
+    def gyro_z(self, value: int) -> None:
+        self._gyro_z = validate_integer("gyro_z", value, -32768, 32767)
+
+    @property
+    def accel_x(self) -> int:
+        """ int16: Raw value, about 10450 for 1 g. """
+        return self._accel_x
+
+    @accel_x.setter
+    def accel_x(self, value: int) -> None:
+        self._accel_x = validate_integer("accel_x", value, -32768, 32767)
+
+    @property
+    def accel_y(self) -> int:
+        """ int16: Raw value, about 10450 for 1 g. """
+        return self._accel_y
+
+    @accel_y.setter
+    def accel_y(self, value: int) -> None:
+        self._accel_y = validate_integer("accel_y", value, -32768, 32767)
+
+    @property
+    def accel_z(self) -> int:
+        """ int16: Raw value, about 10450 for 1 g. """
+        return self._accel_z
+
+    @accel_z.setter
+    def accel_z(self, value: int) -> None:
+        self._accel_z = validate_integer("accel_z", value, -32768, 32767)
+
+    @property
+    def order(self) -> int:
+        """ uint8 """
+        return self._order
+
+    @order.setter
+    def order(self, value: int) -> None:
+        self._order = validate_integer("order", value, 0, 255)
+
+    @property
+    def timestamp(self) -> int:
+        """ uint8 """
+        return self._timestamp
+
+    @timestamp.setter
+    def timestamp(self, value: int) -> None:
+        self._timestamp = validate_integer("timestamp", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            2 + \
+            2 + \
+            2 + \
+            2 + \
+            2 + \
+            2 + \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "gyro_x={gyro_x}, " \
+               "gyro_y={gyro_y}, " \
+               "gyro_z={gyro_z}, " \
+               "accel_x={accel_x}, " \
+               "accel_y={accel_y}, " \
+               "accel_z={accel_z}, " \
+               "order={order}, " \
+               "timestamp={timestamp})".format(
+                type=type(self).__name__,
+                gyro_x=self._gyro_x,
+                gyro_y=self._gyro_y,
+                gyro_z=self._gyro_z,
+                accel_x=self._accel_x,
+                accel_y=self._accel_y,
+                accel_z=self._accel_z,
+                order=self._order,
+                timestamp=self._timestamp)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._gyro_x, "h")
+        writer.write(self._gyro_y, "h")
+        writer.write(self._gyro_z, "h")
+        writer.write(self._accel_x, "h")
+        writer.write(self._accel_y, "h")
+        writer.write(self._accel_z, "h")
+        writer.write(self._order, "B")
+        writer.write(self._timestamp, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        gyro_x = reader.read("h")
+        gyro_y = reader.read("h")
+        gyro_z = reader.read("h")
+        accel_x = reader.read("h")
+        accel_y = reader.read("h")
+        accel_z = reader.read("h")
+        order = reader.read("B")
+        timestamp = reader.read("B")
+        return cls(
+            gyro_x=gyro_x,
+            gyro_y=gyro_y,
+            gyro_z=gyro_z,
+            accel_x=accel_x,
+            accel_y=accel_y,
+            accel_z=accel_z,
+            order=order,
+            timestamp=timestamp)
+
+
+class WriteBodyStorage(Packet):
+    """ Command 0x0f. """
+
+    __slots__ = (
+        "_unknown0",  # uint8
+        "_data",  # uint8[uint8]
+    )
+
+    _unknown0: int
+    _data: Sequence[int]
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 data: Sequence[int] = ()) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0x0f)
+        self.unknown0 = unknown0
+        self.data = data
+
+    @property
+    def unknown0(self) -> int:
+        """ uint8 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 255)
+
+    @property
+    def data(self) -> Sequence[int]:
+        """ uint8[uint8] """
+        return self._data
+
+    @data.setter
+    def data(self, value: Sequence[int]) -> None:
+        self._data = validate_varray(
+            "data", value, 255, lambda name, value_inner: validate_integer(name, value_inner, 0, 255))
+
+    def __len__(self) -> int:
+        return \
+            1 + \
+            get_varray_size(self._data, 'B', 'B')
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "data={data})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                data=self._data)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "B")
+        writer.write_varray(self._data, "B", "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("B")
+        data = reader.read_varray("B", "B")
+        return cls(
+            unknown0=unknown0,
+            data=data)
+
+
+class SetAppRunID(Packet):
+    """ Command 0xa0. """
+
+    __slots__ = (
+        "_unknown0",  # uint32[4]
+    )
+
+    _unknown0: Sequence[int]
+
+    def __init__(self,
+                 unknown0: Sequence[int] = ()) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xa0)
+        self.unknown0 = unknown0
+
+    @property
+    def unknown0(self) -> Sequence[int]:
+        """ uint32[4] """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: Sequence[int]) -> None:
+        self._unknown0 = validate_farray(
+            "unknown0", value, 4, lambda name, value_inner: validate_integer(name, value_inner, 0, 4294967295))
+
+    def __len__(self) -> int:
+        return \
+            16
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write_farray(self._unknown0, "L", 4)
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read_farray("L", 4)
+        return cls(
+            unknown0=unknown0)
+
+
+class TestState(Packet):
+    """ Command 0xa1. """
+
+    __slots__ = (
+        "_unknown0",  # uint32[4]
+        "_unknown1",  # uint32[4]
+        "_unknown2",  # int16
+        "_unknown3",  # uint16[3]
+        "_unknown4",  # uint16[3]
+        "_unknown5",  # uint8
+        "_unknown6",  # uint8
+        "_unknown7",  # uint8
+    )
+
+    _unknown0: Sequence[int]
+    _unknown1: Sequence[int]
+    _unknown2: int
+    _unknown3: Sequence[int]
+    _unknown4: Sequence[int]
+    _unknown5: int
+    _unknown6: int
+    _unknown7: int
+
+    def __init__(self,
+                 unknown0: Sequence[int] = (),
+                 unknown1: Sequence[int] = (),
+                 unknown2: int = 0,
+                 unknown3: Sequence[int] = (),
+                 unknown4: Sequence[int] = (),
+                 unknown5: int = 0,
+                 unknown6: int = 0,
+                 unknown7: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xa1)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.unknown2 = unknown2
+        self.unknown3 = unknown3
+        self.unknown4 = unknown4
+        self.unknown5 = unknown5
+        self.unknown6 = unknown6
+        self.unknown7 = unknown7
+
+    @property
+    def unknown0(self) -> Sequence[int]:
+        """ uint32[4] """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: Sequence[int]) -> None:
+        self._unknown0 = validate_farray(
+            "unknown0", value, 4, lambda name, value_inner: validate_integer(name, value_inner, 0, 4294967295))
+
+    @property
+    def unknown1(self) -> Sequence[int]:
+        """ uint32[4] """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: Sequence[int]) -> None:
+        self._unknown1 = validate_farray(
+            "unknown1", value, 4, lambda name, value_inner: validate_integer(name, value_inner, 0, 4294967295))
+
+    @property
+    def unknown2(self) -> int:
+        """ int16 """
+        return self._unknown2
+
+    @unknown2.setter
+    def unknown2(self, value: int) -> None:
+        self._unknown2 = validate_integer("unknown2", value, -32768, 32767)
+
+    @property
+    def unknown3(self) -> Sequence[int]:
+        """ uint16[3] """
+        return self._unknown3
+
+    @unknown3.setter
+    def unknown3(self, value: Sequence[int]) -> None:
+        self._unknown3 = validate_farray(
+            "unknown3", value, 3, lambda name, value_inner: validate_integer(name, value_inner, 0, 65535))
+
+    @property
+    def unknown4(self) -> Sequence[int]:
+        """ uint16[3] """
+        return self._unknown4
+
+    @unknown4.setter
+    def unknown4(self, value: Sequence[int]) -> None:
+        self._unknown4 = validate_farray(
+            "unknown4", value, 3, lambda name, value_inner: validate_integer(name, value_inner, 0, 65535))
+
+    @property
+    def unknown5(self) -> int:
+        """ uint8 """
+        return self._unknown5
+
+    @unknown5.setter
+    def unknown5(self, value: int) -> None:
+        self._unknown5 = validate_integer("unknown5", value, 0, 255)
+
+    @property
+    def unknown6(self) -> int:
+        """ uint8 """
+        return self._unknown6
+
+    @unknown6.setter
+    def unknown6(self, value: int) -> None:
+        self._unknown6 = validate_integer("unknown6", value, 0, 255)
+
+    @property
+    def unknown7(self) -> int:
+        """ uint8 """
+        return self._unknown7
+
+    @unknown7.setter
+    def unknown7(self, value: int) -> None:
+        self._unknown7 = validate_integer("unknown7", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            16 + \
+            16 + \
+            2 + \
+            6 + \
+            6 + \
+            1 + \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "unknown2={unknown2}, " \
+               "unknown3={unknown3}, " \
+               "unknown4={unknown4}, " \
+               "unknown5={unknown5}, " \
+               "unknown6={unknown6}, " \
+               "unknown7={unknown7})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                unknown2=self._unknown2,
+                unknown3=self._unknown3,
+                unknown4=self._unknown4,
+                unknown5=self._unknown5,
+                unknown6=self._unknown6,
+                unknown7=self._unknown7)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write_farray(self._unknown0, "L", 4)
+        writer.write_farray(self._unknown1, "L", 4)
+        writer.write(self._unknown2, "h")
+        writer.write_farray(self._unknown3, "H", 3)
+        writer.write_farray(self._unknown4, "H", 3)
+        writer.write(self._unknown5, "B")
+        writer.write(self._unknown6, "B")
+        writer.write(self._unknown7, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read_farray("L", 4)
+        unknown1 = reader.read_farray("L", 4)
+        unknown2 = reader.read("h")
+        unknown3 = reader.read_farray("H", 3)
+        unknown4 = reader.read_farray("H", 3)
+        unknown5 = reader.read("B")
+        unknown6 = reader.read("B")
+        unknown7 = reader.read("B")
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            unknown2=unknown2,
+            unknown3=unknown3,
+            unknown4=unknown4,
+            unknown5=unknown5,
+            unknown6=unknown6,
+            unknown7=unknown7)
+
+
+class BodyStorageContents(Packet):
+    """ Command 0xa4. """
+
+    __slots__ = (
+        "_unknown0",  # uint8
+        "_unknown1",  # uint8
+        "_data",  # uint8[uint8]
+    )
+
+    _unknown0: int
+    _unknown1: int
+    _data: Sequence[int]
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: int = 0,
+                 data: Sequence[int] = ()) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xa4)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.data = data
+
+    @property
+    def unknown0(self) -> int:
+        """ uint8 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 255)
+
+    @property
+    def unknown1(self) -> int:
+        """ uint8 """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: int) -> None:
+        self._unknown1 = validate_integer("unknown1", value, 0, 255)
+
+    @property
+    def data(self) -> Sequence[int]:
+        """ uint8[uint8] """
+        return self._data
+
+    @data.setter
+    def data(self, value: Sequence[int]) -> None:
+        self._data = validate_varray(
+            "data", value, 255, lambda name, value_inner: validate_integer(name, value_inner, 0, 255))
+
+    def __len__(self) -> int:
+        return \
+            1 + \
+            1 + \
+            get_varray_size(self._data, 'B', 'B')
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "data={data})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                data=self._data)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "B")
+        writer.write(self._unknown1, "B")
+        writer.write_varray(self._data, "B", "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("B")
+        unknown1 = reader.read("B")
+        data = reader.read_varray("B", "B")
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            data=data)
+
+
+class AppConnectConfigString(Packet):
+    """ Command 0xaa. """
+
+    __slots__ = (
+        "_unknown0",  # uint8
+        "_unknown1",  # uint8[16]
+    )
+
+    _unknown0: int
+    _unknown1: Sequence[int]
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: Sequence[int] = ()) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xaa)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+
+    @property
+    def unknown0(self) -> int:
+        """ uint8 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 255)
+
+    @property
+    def unknown1(self) -> Sequence[int]:
+        """ uint8[16] """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: Sequence[int]) -> None:
+        self._unknown1 = validate_farray(
+            "unknown1", value, 16, lambda name, value_inner: validate_integer(name, value_inner, 0, 255))
+
+    def __len__(self) -> int:
+        return \
+            1 + \
+            16
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "B")
+        writer.write_farray(self._unknown1, "B", 16)
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("B")
+        unknown1 = reader.read_farray("B", 16)
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1)
+
+
+class PrintText(Packet):
+    """ Command 0xb1. """
+
+    __slots__ = (
+        "_unknown0",  # uint8
+        "_text",  # str
+    )
+
+    _unknown0: int
+    _text: str
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 text: str = '') -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xb1)
+        self.unknown0 = unknown0
+        self.text = text
+
+    @property
+    def unknown0(self) -> int:
+        """ uint8 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 255)
+
+    @property
+    def text(self) -> str:
+        """ str """
+        return self._text
+
+    @text.setter
+    def text(self, value: str) -> None:
+        self._text = validate_string("text", value, 255)
+
+    def __len__(self) -> int:
+        return \
+            1 + \
+            get_string_size(self._text, 'B')
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "text={text})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                text=self._text)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "B")
+        writer.write_string(self._text, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("B")
+        text = reader.read_string("B")
+        return cls(
+            unknown0=unknown0,
+            text=text)
+
+
+class GoalPose(Packet):
+    """ Command 0xb3. """
+
+    __slots__ = (
+        "_unknown0",  # float
+        "_unknown1",  # float
+        "_unknown2",  # float
+        "_unknown3",  # float
+        "_unknown4",  # uint32
+        "_unknown5",  # bool
+    )
+
+    _unknown0: float
+    _unknown1: float
+    _unknown2: float
+    _unknown3: float
+    _unknown4: int
+    _unknown5: bool
+
+    def __init__(self,
+                 unknown0: float = 0.0,
+                 unknown1: float = 0.0,
+                 unknown2: float = 0.0,
+                 unknown3: float = 0.0,
+                 unknown4: int = 0,
+                 unknown5: bool = False) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xb3)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.unknown2 = unknown2
+        self.unknown3 = unknown3
+        self.unknown4 = unknown4
+        self.unknown5 = unknown5
+
+    @property
+    def unknown0(self) -> float:
+        """ float """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: float) -> None:
+        self._unknown0 = validate_float("unknown0", value)
+
+    @property
+    def unknown1(self) -> float:
+        """ float """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: float) -> None:
+        self._unknown1 = validate_float("unknown1", value)
+
+    @property
+    def unknown2(self) -> float:
+        """ float """
+        return self._unknown2
+
+    @unknown2.setter
+    def unknown2(self, value: float) -> None:
+        self._unknown2 = validate_float("unknown2", value)
+
+    @property
+    def unknown3(self) -> float:
+        """ float """
+        return self._unknown3
+
+    @unknown3.setter
+    def unknown3(self, value: float) -> None:
+        self._unknown3 = validate_float("unknown3", value)
+
+    @property
+    def unknown4(self) -> int:
+        """ uint32 """
+        return self._unknown4
+
+    @unknown4.setter
+    def unknown4(self, value: int) -> None:
+        self._unknown4 = validate_integer("unknown4", value, 0, 4294967295)
+
+    @property
+    def unknown5(self) -> bool:
+        """ bool """
+        return self._unknown5
+
+    @unknown5.setter
+    def unknown5(self, value: bool) -> None:
+        self._unknown5 = validate_bool("unknown5", value)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            4 + \
+            4 + \
+            4 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "unknown2={unknown2}, " \
+               "unknown3={unknown3}, " \
+               "unknown4={unknown4}, " \
+               "unknown5={unknown5})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                unknown2=self._unknown2,
+                unknown3=self._unknown3,
+                unknown4=self._unknown4,
+                unknown5=self._unknown5)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "f")
+        writer.write(self._unknown1, "f")
+        writer.write(self._unknown2, "f")
+        writer.write(self._unknown3, "f")
+        writer.write(self._unknown4, "L")
+        writer.write(int(self._unknown5), "b")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("f")
+        unknown1 = reader.read("f")
+        unknown2 = reader.read("f")
+        unknown3 = reader.read("f")
+        unknown4 = reader.read("L")
+        unknown5 = bool(reader.read("b"))
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            unknown2=unknown2,
+            unknown3=unknown3,
+            unknown4=unknown4,
+            unknown5=unknown5)
+
+
+class DataDump(Packet):
+    """ Command 0xb7. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+        "_data",  # uint8[uint8]
+    )
+
+    _unknown0: int
+    _data: Sequence[int]
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 data: Sequence[int] = ()) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xb7)
+        self.unknown0 = unknown0
+        self.data = data
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    @property
+    def data(self) -> Sequence[int]:
+        """ uint8[uint8] """
+        return self._data
+
+    @data.setter
+    def data(self, value: Sequence[int]) -> None:
+        self._data = validate_varray(
+            "data", value, 255, lambda name, value_inner: validate_integer(name, value_inner, 0, 255))
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            get_varray_size(self._data, 'B', 'B')
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "data={data})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                data=self._data)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+        writer.write_varray(self._data, "B", "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        data = reader.read_varray("B", "B")
+        return cls(
+            unknown0=unknown0,
+            data=data)
+
+
+class TimeProfileStat(Packet):
+    """ Command 0xbe. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+        "_unknown1",  # int32
+        "_unknown2",  # bool
+        "_name",  # str
+    )
+
+    _unknown0: int
+    _unknown1: int
+    _unknown2: bool
+    _name: str
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: int = 0,
+                 unknown2: bool = False,
+                 name: str = '') -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xbe)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.unknown2 = unknown2
+        self.name = name
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    @property
+    def unknown1(self) -> int:
+        """ int32 """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: int) -> None:
+        self._unknown1 = validate_integer("unknown1", value, -2147483648, 2147483647)
+
+    @property
+    def unknown2(self) -> bool:
+        """ bool """
+        return self._unknown2
+
+    @unknown2.setter
+    def unknown2(self, value: bool) -> None:
+        self._unknown2 = validate_bool("unknown2", value)
+
+    @property
+    def name(self) -> str:
+        """ str """
+        return self._name
+
+    @name.setter
+    def name(self, value: str) -> None:
+        self._name = validate_string("name", value, 255)
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            1 + \
+            get_string_size(self._name, 'B')
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "unknown2={unknown2}, " \
+               "name={name})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                unknown2=self._unknown2,
+                name=self._name)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+        writer.write(self._unknown1, "l")
+        writer.write(int(self._unknown2), "b")
+        writer.write_string(self._name, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        unknown1 = reader.read("l")
+        unknown2 = bool(reader.read("b"))
+        name = reader.read_string("B")
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            unknown2=unknown2,
+            name=name)
+
+
+class IMUDataChunk(Packet):
+    """ Command 0xbf. """
+
+    __slots__ = (
+        "_a_x",  # float[8]
+        "_a_y",  # float[8]
+        "_a_z",  # float[8]
+        "_g_x",  # float[8]
+        "_g_y",  # float[8]
+        "_g_z",  # float[8]
+        "_seq_id",  # uint8
+        "_chunk_id",  # uint8
+        "_total_num_chunks",  # uint8
+    )
+
+    _a_x: Sequence[float]
+    _a_y: Sequence[float]
+    _a_z: Sequence[float]
+    _g_x: Sequence[float]
+    _g_y: Sequence[float]
+    _g_z: Sequence[float]
+    _seq_id: int
+    _chunk_id: int
+    _total_num_chunks: int
+
+    def __init__(self,
+                 a_x: Sequence[float] = (),
+                 a_y: Sequence[float] = (),
+                 a_z: Sequence[float] = (),
+                 g_x: Sequence[float] = (),
+                 g_y: Sequence[float] = (),
+                 g_z: Sequence[float] = (),
+                 seq_id: int = 0,
+                 chunk_id: int = 0,
+                 total_num_chunks: int = 0) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xbf)
+        self.a_x = a_x
+        self.a_y = a_y
+        self.a_z = a_z
+        self.g_x = g_x
+        self.g_y = g_y
+        self.g_z = g_z
+        self.seq_id = seq_id
+        self.chunk_id = chunk_id
+        self.total_num_chunks = total_num_chunks
+
+    @property
+    def a_x(self) -> Sequence[float]:
+        """ float[8] """
+        return self._a_x
+
+    @a_x.setter
+    def a_x(self, value: Sequence[float]) -> None:
+        self._a_x = validate_farray(
+            "a_x", value, 8, lambda name, value_inner: validate_float(name, value_inner))
+
+    @property
+    def a_y(self) -> Sequence[float]:
+        """ float[8] """
+        return self._a_y
+
+    @a_y.setter
+    def a_y(self, value: Sequence[float]) -> None:
+        self._a_y = validate_farray(
+            "a_y", value, 8, lambda name, value_inner: validate_float(name, value_inner))
+
+    @property
+    def a_z(self) -> Sequence[float]:
+        """ float[8] """
+        return self._a_z
+
+    @a_z.setter
+    def a_z(self, value: Sequence[float]) -> None:
+        self._a_z = validate_farray(
+            "a_z", value, 8, lambda name, value_inner: validate_float(name, value_inner))
+
+    @property
+    def g_x(self) -> Sequence[float]:
+        """ float[8] """
+        return self._g_x
+
+    @g_x.setter
+    def g_x(self, value: Sequence[float]) -> None:
+        self._g_x = validate_farray(
+            "g_x", value, 8, lambda name, value_inner: validate_float(name, value_inner))
+
+    @property
+    def g_y(self) -> Sequence[float]:
+        """ float[8] """
+        return self._g_y
+
+    @g_y.setter
+    def g_y(self, value: Sequence[float]) -> None:
+        self._g_y = validate_farray(
+            "g_y", value, 8, lambda name, value_inner: validate_float(name, value_inner))
+
+    @property
+    def g_z(self) -> Sequence[float]:
+        """ float[8] """
+        return self._g_z
+
+    @g_z.setter
+    def g_z(self, value: Sequence[float]) -> None:
+        self._g_z = validate_farray(
+            "g_z", value, 8, lambda name, value_inner: validate_float(name, value_inner))
+
+    @property
+    def seq_id(self) -> int:
+        """ uint8 """
+        return self._seq_id
+
+    @seq_id.setter
+    def seq_id(self, value: int) -> None:
+        self._seq_id = validate_integer("seq_id", value, 0, 255)
+
+    @property
+    def chunk_id(self) -> int:
+        """ uint8 """
+        return self._chunk_id
+
+    @chunk_id.setter
+    def chunk_id(self, value: int) -> None:
+        self._chunk_id = validate_integer("chunk_id", value, 0, 255)
+
+    @property
+    def total_num_chunks(self) -> int:
+        """ uint8 """
+        return self._total_num_chunks
+
+    @total_num_chunks.setter
+    def total_num_chunks(self, value: int) -> None:
+        self._total_num_chunks = validate_integer("total_num_chunks", value, 0, 255)
+
+    def __len__(self) -> int:
+        return \
+            32 + \
+            32 + \
+            32 + \
+            32 + \
+            32 + \
+            32 + \
+            1 + \
+            1 + \
+            1
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "a_x={a_x}, " \
+               "a_y={a_y}, " \
+               "a_z={a_z}, " \
+               "g_x={g_x}, " \
+               "g_y={g_y}, " \
+               "g_z={g_z}, " \
+               "seq_id={seq_id}, " \
+               "chunk_id={chunk_id}, " \
+               "total_num_chunks={total_num_chunks})".format(
+                type=type(self).__name__,
+                a_x=self._a_x,
+                a_y=self._a_y,
+                a_z=self._a_z,
+                g_x=self._g_x,
+                g_y=self._g_y,
+                g_z=self._g_z,
+                seq_id=self._seq_id,
+                chunk_id=self._chunk_id,
+                total_num_chunks=self._total_num_chunks)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write_farray(self._a_x, "f", 8)
+        writer.write_farray(self._a_y, "f", 8)
+        writer.write_farray(self._a_z, "f", 8)
+        writer.write_farray(self._g_x, "f", 8)
+        writer.write_farray(self._g_y, "f", 8)
+        writer.write_farray(self._g_z, "f", 8)
+        writer.write(self._seq_id, "B")
+        writer.write(self._chunk_id, "B")
+        writer.write(self._total_num_chunks, "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        a_x = reader.read_farray("f", 8)
+        a_y = reader.read_farray("f", 8)
+        a_z = reader.read_farray("f", 8)
+        g_x = reader.read_farray("f", 8)
+        g_y = reader.read_farray("f", 8)
+        g_z = reader.read_farray("f", 8)
+        seq_id = reader.read("B")
+        chunk_id = reader.read("B")
+        total_num_chunks = reader.read("B")
+        return cls(
+            a_x=a_x,
+            a_y=a_y,
+            a_z=a_z,
+            g_x=g_x,
+            g_y=g_y,
+            g_z=g_z,
+            seq_id=seq_id,
+            chunk_id=chunk_id,
+            total_num_chunks=total_num_chunks)
+
+
+class DefaultCameraParams(Packet):
+    """ Command 0xc8. """
+
+    __slots__ = (
+        "_unknown0",  # float
+        "_unknown1",  # float
+        "_unknown2",  # uint16
+        "_unknown3",  # int16
+        "_unknown4",  # uint8[17]
+    )
+
+    _unknown0: float
+    _unknown1: float
+    _unknown2: int
+    _unknown3: int
+    _unknown4: Sequence[int]
+
+    def __init__(self,
+                 unknown0: float = 0.0,
+                 unknown1: float = 0.0,
+                 unknown2: int = 0,
+                 unknown3: int = 0,
+                 unknown4: Sequence[int] = ()) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xc8)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.unknown2 = unknown2
+        self.unknown3 = unknown3
+        self.unknown4 = unknown4
+
+    @property
+    def unknown0(self) -> float:
+        """ float """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: float) -> None:
+        self._unknown0 = validate_float("unknown0", value)
+
+    @property
+    def unknown1(self) -> float:
+        """ float """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: float) -> None:
+        self._unknown1 = validate_float("unknown1", value)
+
+    @property
+    def unknown2(self) -> int:
+        """ uint16 """
+        return self._unknown2
+
+    @unknown2.setter
+    def unknown2(self, value: int) -> None:
+        self._unknown2 = validate_integer("unknown2", value, 0, 65535)
+
+    @property
+    def unknown3(self) -> int:
+        """ int16 """
+        return self._unknown3
+
+    @unknown3.setter
+    def unknown3(self, value: int) -> None:
+        self._unknown3 = validate_integer("unknown3", value, -32768, 32767)
+
+    @property
+    def unknown4(self) -> Sequence[int]:
+        """ uint8[17] """
+        return self._unknown4
+
+    @unknown4.setter
+    def unknown4(self, value: Sequence[int]) -> None:
+        self._unknown4 = validate_farray(
+            "unknown4", value, 17, lambda name, value_inner: validate_integer(name, value_inner, 0, 255))
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            2 + \
+            2 + \
+            17
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "unknown2={unknown2}, " \
+               "unknown3={unknown3}, " \
+               "unknown4={unknown4})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                unknown2=self._unknown2,
+                unknown3=self._unknown3,
+                unknown4=self._unknown4)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "f")
+        writer.write(self._unknown1, "f")
+        writer.write(self._unknown2, "H")
+        writer.write(self._unknown3, "h")
+        writer.write_farray(self._unknown4, "B", 17)
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("f")
+        unknown1 = reader.read("f")
+        unknown2 = reader.read("H")
+        unknown3 = reader.read("h")
+        unknown4 = reader.read_farray("B", 17)
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            unknown2=unknown2,
+            unknown3=unknown3,
+            unknown4=unknown4)
+
+
+class CrashReport(Packet):
+    """ Command 0xcf. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+        "_unknown1",  # int16
+        "_unknown2",  # uint8
+        "_dump",  # uint32[uint8]
+    )
+
+    _unknown0: int
+    _unknown1: int
+    _unknown2: int
+    _dump: Sequence[int]
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: int = 0,
+                 unknown2: int = 0,
+                 dump: Sequence[int] = ()) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xcf)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.unknown2 = unknown2
+        self.dump = dump
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    @property
+    def unknown1(self) -> int:
+        """ int16 """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: int) -> None:
+        self._unknown1 = validate_integer("unknown1", value, -32768, 32767)
+
+    @property
+    def unknown2(self) -> int:
+        """ uint8 """
+        return self._unknown2
+
+    @unknown2.setter
+    def unknown2(self, value: int) -> None:
+        self._unknown2 = validate_integer("unknown2", value, 0, 255)
+
+    @property
+    def dump(self) -> Sequence[int]:
+        """ uint32[uint8] """
+        return self._dump
+
+    @dump.setter
+    def dump(self, value: Sequence[int]) -> None:
+        self._dump = validate_varray(
+            "dump", value, 255, lambda name, value_inner: validate_integer(name, value_inner, 0, 4294967295))
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            2 + \
+            1 + \
+            get_varray_size(self._dump, 'B', 'L')
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "unknown2={unknown2}, " \
+               "dump={dump})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                unknown2=self._unknown2,
+                dump=self._dump)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+        writer.write(self._unknown1, "h")
+        writer.write(self._unknown2, "B")
+        writer.write_varray(self._dump, "L", "B")
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        unknown1 = reader.read("h")
+        unknown2 = reader.read("B")
+        dump = reader.read_varray("L", "B")
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            unknown2=unknown2,
+            dump=dump)
+
+
+class FWVersionInfo(Packet):
+    """ Command 0xd2. """
+
+    __slots__ = (
+        "_unknown0",  # uint32
+        "_unknown1",  # int32
+        "_unknown2",  # int32
+        "_unknown3",  # uint8[16]
+        "_unknown4",  # uint8[16]
+    )
+
+    _unknown0: int
+    _unknown1: int
+    _unknown2: int
+    _unknown3: Sequence[int]
+    _unknown4: Sequence[int]
+
+    def __init__(self,
+                 unknown0: int = 0,
+                 unknown1: int = 0,
+                 unknown2: int = 0,
+                 unknown3: Sequence[int] = (),
+                 unknown4: Sequence[int] = ()) -> None:
+        super().__init__(PacketType.COMMAND, packet_id=0xd2)
+        self.unknown0 = unknown0
+        self.unknown1 = unknown1
+        self.unknown2 = unknown2
+        self.unknown3 = unknown3
+        self.unknown4 = unknown4
+
+    @property
+    def unknown0(self) -> int:
+        """ uint32 """
+        return self._unknown0
+
+    @unknown0.setter
+    def unknown0(self, value: int) -> None:
+        self._unknown0 = validate_integer("unknown0", value, 0, 4294967295)
+
+    @property
+    def unknown1(self) -> int:
+        """ int32 """
+        return self._unknown1
+
+    @unknown1.setter
+    def unknown1(self, value: int) -> None:
+        self._unknown1 = validate_integer("unknown1", value, -2147483648, 2147483647)
+
+    @property
+    def unknown2(self) -> int:
+        """ int32 """
+        return self._unknown2
+
+    @unknown2.setter
+    def unknown2(self, value: int) -> None:
+        self._unknown2 = validate_integer("unknown2", value, -2147483648, 2147483647)
+
+    @property
+    def unknown3(self) -> Sequence[int]:
+        """ uint8[16] """
+        return self._unknown3
+
+    @unknown3.setter
+    def unknown3(self, value: Sequence[int]) -> None:
+        self._unknown3 = validate_farray(
+            "unknown3", value, 16, lambda name, value_inner: validate_integer(name, value_inner, 0, 255))
+
+    @property
+    def unknown4(self) -> Sequence[int]:
+        """ uint8[16] """
+        return self._unknown4
+
+    @unknown4.setter
+    def unknown4(self, value: Sequence[int]) -> None:
+        self._unknown4 = validate_farray(
+            "unknown4", value, 16, lambda name, value_inner: validate_integer(name, value_inner, 0, 255))
+
+    def __len__(self) -> int:
+        return \
+            4 + \
+            4 + \
+            4 + \
+            16 + \
+            16
+
+    def __repr__(self) -> str:
+        return "{type}(" \
+               "unknown0={unknown0}, " \
+               "unknown1={unknown1}, " \
+               "unknown2={unknown2}, " \
+               "unknown3={unknown3}, " \
+               "unknown4={unknown4})".format(
+                type=type(self).__name__,
+                unknown0=self._unknown0,
+                unknown1=self._unknown1,
+                unknown2=self._unknown2,
+                unknown3=self._unknown3,
+                unknown4=self._unknown4)
+
+    def to_bytes(self) -> bytes:
+        writer = BinaryWriter()
+        self.to_writer(writer)
+        return writer.dumps()
+
+    def to_writer(self, writer: BinaryWriter) -> None:
+        writer.write(self._unknown0, "L")
+        writer.write(self._unknown1, "l")
+        writer.write(self._unknown2, "l")
+        writer.write_farray(self._unknown3, "B", 16)
+        writer.write_farray(self._unknown4, "B", 16)
+
+    @classmethod
+    def from_bytes(cls, buffer: bytes) -> Self:
+        reader = BinaryReader(buffer)
+        obj = cls.from_reader(reader)
+        return obj
+
+    @classmethod
+    def from_reader(cls, reader: BinaryReader) -> Self:
+        unknown0 = reader.read("L")
+        unknown1 = reader.read("l")
+        unknown2 = reader.read("l")
+        unknown3 = reader.read_farray("B", 16)
+        unknown4 = reader.read_farray("B", 16)
+        return cls(
+            unknown0=unknown0,
+            unknown1=unknown1,
+            unknown2=unknown2,
+            unknown3=unknown3,
+            unknown4=unknown4)
+
+
 PACKETS_BY_ID: dict[int, type[Packet]] = {
+    0x01: AdjustTimestamp,  # 1
+    0x02: BackpackSetLayer,  # 2
     0x03: LightStateCenter,  # 3
     0x04: CubeLights,  # 4
     0x05: ObjectConnect,  # 5
+    0x06: KillBodyCode,  # 6
+    0x07: SetBodyRadioMode,  # 7
     0x08: StreamObjectAccel,  # 8
     0x0a: SetAccessoryDiscovery,  # 10
     0x0b: SetHeadLight,  # 11
+    0x0c: SetCubeGamma,  # 12
+    0x0e: ReadBodyStorage,  # 14
+    0x0f: WriteBodyStorage,  # 15
     0x10: CubeId,  # 16
     0x11: LightStateSide,  # 17
+    0x12: SendDTMCommand,  # 18
+    0x24: GetBodySerialNumber,  # 36
     0x25: Enable,  # 37
     0x32: DriveWheels,  # 50
     0x33: DriveArc,  # 51
@@ -7847,7 +14230,9 @@ PACKETS_BY_ID: dict[int, type[Packet]] = {
     0x35: MoveHead,  # 53
     0x36: SetLiftHeight,  # 54
     0x37: SetHeadAngle,  # 55
+    0x38: HeadAngleUpdate,  # 56
     0x39: TurnInPlace,  # 57
+    0x3a: TurnInPlaceAtAngularSpeed,  # 58
     0x3b: StopAllMotors,  # 59
     0x3c: ClearPath,  # 60
     0x3d: AppendPathSegLine,  # 61
@@ -7855,15 +14240,40 @@ PACKETS_BY_ID: dict[int, type[Packet]] = {
     0x3f: AppendPathSegPointTurn,  # 63
     0x40: TrimPath,  # 64
     0x41: ExecutePath,  # 65
+    0x42: DockWithObject,  # 66
+    0x43: AbortDocking,  # 67
+    0x44: PlaceObjectOnGround,  # 68
     0x45: SetOrigin,  # 69
+    0x46: StartControllerTestMode,  # 70
+    0x47: ControllerGains,  # 71
+    0x48: DockingErrorSignal,  # 72
+    0x49: SetCarryState,  # 73
+    0x4a: IMURequest,  # 74
     0x4b: SyncTime,  # 75
     0x4c: EnableCamera,  # 76
+    0x4e: ObjectBeingCarried,  # 78
+    0x4f: CheckLiftLoad,  # 79
+    0x50: EnableMotorPower,  # 80
+    0x51: SetMotionModelParams,  # 81
+    0x52: EnterSleepMode,  # 82
+    0x53: PowerState,  # 83
+    0x54: SetCliffDetectThreshold,  # 84
+    0x55: EnableReadToolCodeMode,  # 85
     0x57: SetCameraParams,  # 87
     0x58: StartMotorCalibration,  # 88
+    0x59: RollActionParams,  # 89
+    0x5a: CameraFOVInfo,  # 90
     0x60: EnableStopOnCliff,  # 96
+    0x61: ForceDelocalizeSimulatedRobot,  # 97
+    0x62: ObjectConnectionStateToRobot,  # 98
+    0x63: EnableBraceWhenFalling,  # 99
     0x64: SetRobotVolume,  # 100
+    0x65: GenerateTestTone,  # 101
     0x66: EnableColorImages,  # 102
+    0x80: RequestCrashReports,  # 128
     0x81: NvStorageOp,  # 129
+    0x82: EnableWiFiTelemetry,  # 130
+    0x89: DebugSetRTTO,  # 137
     0x8d: AbortAnimation,  # 141
     0x8e: OutputAudio,  # 142
     0x8f: OutputSilence,  # 143
@@ -7871,36 +14281,74 @@ PACKETS_BY_ID: dict[int, type[Packet]] = {
     0x92: TurnToRecordedHeading,  # 146
     0x93: AnimHead,  # 147
     0x94: AnimLift,  # 148
+    0x95: AnimEvent,  # 149
+    0x96: AnimEventToRTIP,  # 150
     0x97: DisplayImage,  # 151
     0x98: AnimBackpackLights,  # 152
     0x99: AnimBody,  # 153
     0x9a: EndAnimation,  # 154
     0x9b: StartAnimation,  # 155
     0x9f: InitAnimController,  # 159
+    0xa0: SetAppRunID,  # 160
+    0xa1: TestState,  # 161
+    0xa2: EnterFactoryTestMode,  # 162
+    0xa3: DisplayNumber,  # 163
+    0xa4: BodyStorageContents,  # 164
+    0xa5: BodySerialNumber,  # 165
     0xa9: ShutdownRobot,  # 169
+    0xaa: AppConnectConfigString,  # 170
+    0xab: AppConnectConfigFlags,  # 171
+    0xac: AppConnectConfigIPInfo,  # 172
+    0xad: AppConnectGetRobotIP,  # 173
     0xae: WifiOff,  # 174
     0xaf: FirmwareUpdate,  # 175
     0xb0: DebugData,  # 176
+    0xb1: PrintText,  # 177
+    0xb2: MainCycleTimeError,  # 178
+    0xb3: GoalPose,  # 179
     0xb4: ObjectMoved,  # 180
     0xb5: ObjectStoppedMoving,  # 181
     0xb6: ObjectTapped,  # 182
+    0xb7: DataDump,  # 183
+    0xb8: PickAndPlaceResult,  # 184
     0xb9: ObjectTapFiltered,  # 185
+    0xba: RampTraverseStart,  # 186
+    0xbb: RampTraverseComplete,  # 187
+    0xbc: BridgeTraverseStart,  # 188
+    0xbd: BridgeTraverseComplete,  # 189
+    0xbe: TimeProfileStat,  # 190
+    0xbf: IMUDataChunk,  # 191
+    0xc0: CliffEvent,  # 192
+    0xc1: PotentialCliff,  # 193
     0xc2: RobotDelocalized,  # 194
     0xc3: RobotPoked,  # 195
     0xc4: AcknowledgeAction,  # 196
+    0xc5: MovingLiftPostDock,  # 197
     0xc6: PathFollowingEvent,  # 198
+    0xc7: IMURawDataChunk,  # 199
+    0xc8: DefaultCameraParams,  # 200
     0xc9: HardwareInfo,  # 201
     0xca: AnimationStarted,  # 202
     0xcb: AnimationEnded,  # 203
     0xcd: NvStorageOpResult,  # 205
     0xce: ObjectPowerLevel,  # 206
+    0xcf: CrashReport,  # 207
     0xd0: ObjectConnectionState,  # 208
     0xd1: MotorCalibration,  # 209
+    0xd2: FWVersionInfo,  # 210
+    0xd3: DockingStatus,  # 211
+    0xd4: RobotStopped,  # 212
+    0xd5: AnimationEvent,  # 213
+    0xd6: FactoryTestParameter,  # 214
     0xd7: ObjectUpAxisChanged,  # 215
     0xd8: MotorAutoEnabled,  # 216
+    0xd9: RobotErrorReport,  # 217
+    0xda: LiftLoad,  # 218
     0xdb: ButtonPressed,  # 219
+    0xdc: IMUTemperature,  # 220
     0xdd: FallingStarted,  # 221
     0xde: FallingStopped,  # 222
+    0xec: WiFiFlashID,  # 236
     0xed: BodyInfo,  # 237
     0xee: FirmwareSignature,  # 238
     0xef: FirmwareUpdateResult,  # 239
@@ -7920,12 +14368,15 @@ PACKETS_BY_GROUP: dict[str, set[int]] = {
         0x92,  # TurnToRecordedHeading
         0x93,  # AnimHead
         0x94,  # AnimLift
+        0x95,  # AnimEvent
+        0x96,  # AnimEventToRTIP
         0x98,  # AnimBackpackLights
         0x99,  # AnimBody
         0x9a,  # EndAnimation
         0x9b,  # StartAnimation
         0xca,  # AnimationStarted
         0xcb,  # AnimationEnded
+        0xd5,  # AnimationEvent
     },
     "audio": {
         0x64,  # SetRobotVolume
@@ -7936,24 +14387,72 @@ PACKETS_BY_GROUP: dict[str, set[int]] = {
         0x0b,  # SetHeadLight
         0x4c,  # EnableCamera
         0x57,  # SetCameraParams
+        0x5a,  # CameraFOVInfo
         0x66,  # EnableColorImages
+        0xc8,  # DefaultCameraParams
     },
     "debug": {
         0xb0,  # DebugData
+        0xb1,  # PrintText
+        0xb2,  # MainCycleTimeError
+        0xb7,  # DataDump
+        0xbe,  # TimeProfileStat
     },
     "display": {
         0x97,  # DisplayImage
+    },
+    "docking": {
+        0x42,  # DockWithObject
+        0x43,  # AbortDocking
+        0x44,  # PlaceObjectOnGround
+        0x48,  # DockingErrorSignal
+        0x49,  # SetCarryState
+        0x4f,  # CheckLiftLoad
+        0x55,  # EnableReadToolCodeMode
+        0x59,  # RollActionParams
+        0xb8,  # PickAndPlaceResult
+        0xba,  # RampTraverseStart
+        0xbb,  # RampTraverseComplete
+        0xbc,  # BridgeTraverseStart
+        0xbd,  # BridgeTraverseComplete
+        0xc5,  # MovingLiftPostDock
+        0xd3,  # DockingStatus
+        0xda,  # LiftLoad
+    },
+    "factory": {
+        0x06,  # KillBodyCode
+        0x07,  # SetBodyRadioMode
+        0x0e,  # ReadBodyStorage
+        0x0f,  # WriteBodyStorage
+        0x12,  # SendDTMCommand
+        0x24,  # GetBodySerialNumber
+        0x46,  # StartControllerTestMode
+        0x47,  # ControllerGains
+        0xa1,  # TestState
+        0xa2,  # EnterFactoryTestMode
+        0xa3,  # DisplayNumber
+        0xa4,  # BodyStorageContents
+        0xa5,  # BodySerialNumber
+        0xaa,  # AppConnectConfigString
+        0xab,  # AppConnectConfigFlags
+        0xac,  # AppConnectConfigIPInfo
+        0xad,  # AppConnectGetRobotIP
+        0xd6,  # FactoryTestParameter
+        0xec,  # WiFiFlashID
     },
     "firmware": {
         0xaf,  # FirmwareUpdate
         0xef,  # FirmwareUpdateResult
     },
     "lights": {
+        0x02,  # BackpackSetLayer
         0x03,  # LightStateCenter
         0x11,  # LightStateSide
     },
     "localization": {
         0x45,  # SetOrigin
+        0x4e,  # ObjectBeingCarried
+        0x61,  # ForceDelocalizeSimulatedRobot
         0xc2,  # RobotDelocalized
         0xc3,  # RobotPoked
         0xdd,  # FallingStarted
@@ -7966,7 +14465,9 @@ PACKETS_BY_GROUP: dict[str, set[int]] = {
         0x35,  # MoveHead
         0x36,  # SetLiftHeight
         0x37,  # SetHeadAngle
+        0x38,  # HeadAngleUpdate
         0x39,  # TurnInPlace
+        0x3a,  # TurnInPlaceAtAngularSpeed
         0x3b,  # StopAllMotors
         0x3c,  # ClearPath
         0x3d,  # AppendPathSegLine
@@ -7974,6 +14475,8 @@ PACKETS_BY_GROUP: dict[str, set[int]] = {
         0x3f,  # AppendPathSegPointTurn
         0x40,  # TrimPath
         0x41,  # ExecutePath
+        0x50,  # EnableMotorPower
+        0x51,  # SetMotionModelParams
         0x58,  # StartMotorCalibration
         0x60,  # EnableStopOnCliff
         0xc4,  # AcknowledgeAction
@@ -7990,7 +14493,9 @@ PACKETS_BY_GROUP: dict[str, set[int]] = {
         0x05,  # ObjectConnect
         0x08,  # StreamObjectAccel
         0x0a,  # SetAccessoryDiscovery
+        0x0c,  # SetCubeGamma
         0x10,  # CubeId
+        0x62,  # ObjectConnectionStateToRobot
         0xb4,  # ObjectMoved
         0xb5,  # ObjectStoppedMoving
         0xb6,  # ObjectTapped
@@ -8000,6 +14505,14 @@ PACKETS_BY_GROUP: dict[str, set[int]] = {
         0xd7,  # ObjectUpAxisChanged
     },
     "state": {
+        0xb3,  # GoalPose
+        0xbf,  # IMUDataChunk
+        0xc0,  # CliffEvent
+        0xc1,  # PotentialCliff
+        0xc7,  # IMURawDataChunk
+        0xd4,  # RobotStopped
+        0xd9,  # RobotErrorReport
+        0xdc,  # IMUTemperature
         0xf0,  # RobotState
         0xf1,  # AnimationState
         0xf2,  # ImageChunk
@@ -8008,12 +14521,25 @@ PACKETS_BY_GROUP: dict[str, set[int]] = {
         0xf5,  # ObjectAccel
     },
     "system": {
+        0x01,  # AdjustTimestamp
         0x25,  # Enable
+        0x4a,  # IMURequest
         0x4b,  # SyncTime
+        0x52,  # EnterSleepMode
+        0x53,  # PowerState
+        0x54,  # SetCliffDetectThreshold
+        0x63,  # EnableBraceWhenFalling
+        0x65,  # GenerateTestTone
+        0x80,  # RequestCrashReports
+        0x82,  # EnableWiFiTelemetry
+        0x89,  # DebugSetRTTO
         0x9f,  # InitAnimController
+        0xa0,  # SetAppRunID
         0xa9,  # ShutdownRobot
         0xae,  # WifiOff
         0xc9,  # HardwareInfo
+        0xcf,  # CrashReport
+        0xd2,  # FWVersionInfo
         0xdb,  # ButtonPressed
         0xed,  # BodyInfo
         0xee,  # FirmwareSignature

@@ -34,3 +34,9 @@ class TestBinaryReader:
         with pytest.raises(ValueError):
             reader.seek_cur(-2)
         assert reader.tell() == 1
+
+    def test_read_farray_negative_length(self) -> None:
+        reader = BinaryReader(b"\x01\x02")
+        with pytest.raises(ValueError):
+            reader.read_farray("B", -1)
+        assert reader.tell() == 0
