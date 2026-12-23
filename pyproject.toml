@@ -102,3 +102,9 @@ follow_imports = "skip"
 # Linux-only example: on other platforms, the code after its platform check is unreachable.
 module = ["rc"]
 warn_unreachable = false
+
+[[tool.mypy.overrides]]
+# Fork: upstream's client (pycozmo/client_upstream.py) passes itself where the modules expect the Client that the fork
+# composes from it in pycozmo/client/. At run time, it is always the composed Client.
+module = ["pycozmo.client_upstream"]
+disable_error_code = ["arg-type"]
