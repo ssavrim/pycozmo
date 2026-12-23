@@ -60,8 +60,7 @@ mypy runs in strict mode, so new functions need type hints.
 - Keep protocol changes consistent with the reference tests and
   `tests/protocol_reference.json`; document discrepancies with the
   original protocol rather than concealing them by changing expected values.
-- Keep dependency declarations in `pyproject.toml` and the tracked `uv.lock`
-  consistent when dependencies change.
+- Declare dependencies in `pyproject.toml`. No lock file is tracked.
 
 ## Code layout
 
@@ -90,8 +89,8 @@ mypy runs in strict mode, so new functions need type hints.
   [the MCP contract](docs/specs/mcp-server.md). MCP uses standard input/output;
   keep diagnostics out of its protocol output.
 - `CompanionBrain` suggests actions; the calling application supplies fresh
-  observations and enforces motion safety. Do not assume the legacy `Brain`
-  enables cliff protection automatically.
+  observations and enforces motion safety. `Brain.start()` enables the
+  firmware's stop on cliff; `Client` alone does not.
 - Firmware updates, persistent robot writes and live movement are physical
   operations, separate from ordinary build and test commands. Verify behavior on
   a robot when possible. Before moving it, check that it is not on its charger
