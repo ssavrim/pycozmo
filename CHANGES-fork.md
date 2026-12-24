@@ -6,6 +6,27 @@ What the fork changes on top of upstream PyCozmo (see [FORK.md](FORK.md)). Upstr
 
 Unreleased
 ----------
+- The animation sound renderer (`pycozmo.wwise_audio`) comes closer to WWise:
+    - It renders the Wwise Compressor of the sound banks, on the voice where it is inserted (Cozmo's voice) and on
+      buses, before the voice's volume as in WWise. The bank reader reads the effects of objects, the buses and the
+      effect objects (`hierarchy.Bus`, `Effect`, `EffectSlot`, `Hierarchy.effects()`, `output_bus()`,
+      `bus_effects()`). The other effects (Harmonizer, Expander, Parametric EQ, Peak Limiter) are logged at debug
+      level, not rendered.
+    - Media and pitch shifts are resampled with a band-limited windowed sinc instead of linear interpolation, which
+      folded the content of 44.1 and 48 kHz media above 11 kHz back into the audible band.
+    - LPF and HPF values map to cut-off frequencies with Audiokinetic's table (LPF 15, Cozmo's voice, is now 13.5 kHz,
+      which the robot's 22,320 Hz cannot carry, instead of 8 kHz; HPF 20 is 94 Hz). Filters no longer loop over
+      samples in Python.
+    - `AnimAudioRenderer.mix_with_picks()` returns the samples of `mix()` with an `AudioPick` per keyframe: the event
+      and media played, or why nothing played (`PickStatus`). `AudioTrack.picks` gives them for `render()`.
+    - Sounds can be registered for event IDs (`AnimAudioRenderer.register_sound()`, `SoundRegistry`), and a
+      `custom_sound` function can supply those of IDs that are not in the sound banks. IDs from 2 ** 32, e.g. user
+      sounds from 2 ** 40, are no longer reduced to 32 bits (`choose_audio_event()` keeps them) and never looked up in
+      the banks. `AnimAudioRenderer.empty()` makes a renderer without banks. `Client.register_anim_sound()` and
+      `Client.anim_sounds` play them in `play_anim()`, also without Cozmo's sound resources.
+    - New module `pycozmo.wwise_dsp`: `resample()`, `filter_cutoff_hz()`, `one_pole()` and `Compressor`.
+- `Client.play_anim_ppclip()` no longer drops an `OutputAudio` packet that falls in the same frame as another one
+    (keyframes on a 33 ms grid do about every 100 frames): it goes in the next frame without one, with a warning.
 - The fork is now zayfod/master plus a stack of commits, one per theme, rebased on upstream at each sync instead of
     merging it. `scripts/sync-upstream.sh` rebases; the previous masters are kept as `archive/master-*` tags. Fork
     changes are listed in this file instead of CHANGES.md, and fork code lives in files of its own: `Client` is

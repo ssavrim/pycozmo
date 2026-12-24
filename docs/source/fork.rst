@@ -37,3 +37,4 @@ Modules of the fork
     pycozmo.sensors
     pycozmo.speech_capture
     pycozmo.wwise_audio
+    pycozmo.wwise_dsp
