@@ -15,7 +15,7 @@ Unreleased
     - Media and pitch shifts are resampled with a band-limited windowed sinc instead of linear interpolation, which
       folded the content of 44.1 and 48 kHz media above 11 kHz back into the audible band.
     - LPF and HPF values map to cut-off frequencies with Audiokinetic's table (LPF 15, Cozmo's voice, is now 13.5 kHz,
-      which the robot's 22,320 Hz cannot carry, instead of 8 kHz; HPF 20 is 94 Hz). Filters no longer loop over
+      which the robot's 22,320 Hz cannot carry, instead of 8 kHz; HPF 20 is 95 Hz). Filters no longer loop over
       samples in Python.
     - `AnimAudioRenderer.mix_with_picks()` returns the samples of `mix()` with an `AudioPick` per keyframe: the event
       and media played, or why nothing played (`PickStatus`). `AudioTrack.picks` gives them for `render()`.
