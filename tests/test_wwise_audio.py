@@ -6,8 +6,10 @@ subset of the version 120 layout read by ``audiokinetic.hierarchy``.
 """
 
 import collections
+import pathlib
 import random
 import struct
+from typing import Any, Sequence
 
 import numpy as np
 import pytest
@@ -29,19 +31,26 @@ def props(values=None, ranges=None):
     return out
 
 
-def node_base(parent=0, values=None, ranges=None):
-    return (b"\0\0\0" + struct.pack("<II", 0, parent) + b"\0" + props(values, ranges) +
-            b"\0" + b"\0" + b"\0" * 6 + struct.pack("<I", 0) + struct.pack("<H", 0))
+def fx_list(effects: Sequence[tuple[int, int]] = (), bypass: int = 0) -> bytes:
+    """ Effect slots: (index, effect id) pairs. """
+    if not effects:
+        return b"\0"
+    return bytes([len(effects), bypass]) + b"".join(struct.pack("<BIBB", i, fx, 1, 0) for i, fx in effects)
 
 
-def obj(obj_type, obj_id, body):
+def node_base(parent=0, values=None, ranges=None, effects=(), override_fx=False, bus=0, bypass=0):
+    return (bytes([override_fx]) + fx_list(effects, bypass) + b"\0" + struct.pack("<II", bus, parent) + b"\0" +
+            props(values, ranges) + b"\0" + b"\0" + b"\0" * 6 + struct.pack("<I", 0) + struct.pack("<H", 0))
+
+
+def obj(obj_type: int, obj_id: int, body: bytes) -> bytes:
     return struct.pack("<BII", obj_type, len(body) + 4, obj_id) + body
 
 
-def sound(obj_id, source_id, parent=0, values=None, ranges=None, plugin=0x00040001):
+def sound(obj_id, source_id, parent=0, values=None, ranges=None, plugin=0x00040001, **base):
     params = struct.pack("<I", 0) if plugin & 0x0f in (2, 5) else b""     # source plugins carry parameters
     source = struct.pack("<IBIIB", plugin, 1, source_id, 0, 0) + params
-    return obj(2, obj_id, source + node_base(parent, values, ranges))
+    return obj(2, obj_id, source + node_base(parent, values, ranges, **base))
 
 
 def ranseq(obj_id, children, weights=None, loop=1, avoid=0, random_mode=0, mode=0, parent=0, values=None):
@@ -62,10 +71,29 @@ def switch(obj_id, children, default, mapping):
     return obj(6, obj_id, body)
 
 
-def mixer(obj_id, children, values=None, ranges=None):
-    body = node_base(0, values, ranges) + struct.pack("<I", len(children)) + b"".join(
+def mixer(obj_id, children, values=None, ranges=None, parent=0, **base):
+    body = node_base(parent, values, ranges, **base) + struct.pack("<I", len(children)) + b"".join(
         struct.pack("<I", c) for c in children)
     return obj(7, obj_id, body)
+
+
+def bus(obj_id: int, parent: int = 0, effects: Sequence[tuple[int, int]] = (), ducks: int = 0) -> bytes:
+    """ Bus of the version 120 layout, as written by WWise 2016 (Init.bnk). """
+    body = struct.pack("<I", parent) + props({0x1c: 100.0})[:-1]           # properties without ranges
+    body += b"\0\0" + struct.pack("<HI", 0, 0) + b"\x02" + struct.pack("<ifI", 1000, -96.0, ducks)
+    body += b"\0" * 18 * ducks + fx_list(effects) + struct.pack("<IB", 0, 0) + b"\0" + struct.pack("<H", 0)
+    body += struct.pack("<I", 0)
+    return obj(8, obj_id, body)
+
+
+def effect(obj_id: int, plugin: int, params: bytes, custom: bool = False) -> bytes:
+    body = struct.pack("<II", plugin, len(params)) + params + b"\0" + struct.pack("<HH", 0, 0)
+    return obj(19 if custom else 18, obj_id, body)
+
+
+def compressor(threshold: float = -20.0, ratio: float = 4.0, attack: float = 0.001, release: float = 0.1,
+               output: float = 0.0) -> bytes:
+    return struct.pack("<5f2B", threshold, ratio, attack, release, output, 1, 1)
 
 
 def action(obj_id, action_type, scope, target, values=None, extra=b""):
@@ -205,7 +233,9 @@ def test_choose_audio_event_follows_probabilities():
     assert set(picks) == {7, 8}
     picks = collections.Counter(wwise_audio.choose_audio_event(kf([7, 8]), rng) for _ in range(2000))
     assert set(picks) == {7, 8} and 800 < picks[7] < 1200
-    assert wwise_audio.choose_audio_event(kf([2 ** 32 + 5]), rng) == 5
+    # IDs from 2 ** 32 are kept for registered sounds; negative IDs are 32-bit WWise IDs stored as signed integers.
+    assert wwise_audio.choose_audio_event(kf([2 ** 32 + 5]), rng) == 2 ** 32 + 5
+    assert wwise_audio.choose_audio_event(kf([-2]), rng) == 2 ** 32 - 2
     with pytest.raises(wwise_audio.AudioEventError):
         wwise_audio.choose_audio_event(kf([7, 8], [0.5]), rng)
     with pytest.raises(wwise_audio.AudioEventError):
@@ -471,3 +501,222 @@ def test_mix_leaves_out_sounds_without_codebooks(audio_dir, monkeypatch, caplog)
     # render() reports it, as before.
     with pytest.raises(ak_exception.AudioKineticIOError):
         r.render(clip)
+
+
+# ---------------------------------------------------------------------------
+# Effects and buses
+
+#: A media at a constant level of 16,000 (-6.2 dBFS) for 0.5 s.
+LOUD = ima_wem([16000] * HALF_SECOND_BLOCKS)
+
+
+def effect_bank(tmp_path: pathlib.Path, objects: list[bytes]) -> pathlib.Path:
+    (tmp_path / "Cozmo.bnk").write_bytes(bank(objects, media={7001: LOUD, 7002: LOUD}))
+    return tmp_path
+
+
+def steady_level(pcm: np.ndarray) -> float:
+    """ Level of the steady part of a constant sound that starts at 0 and lasts 0.5 s. """
+    return float(np.abs(pcm[3000:9000].astype(float)).mean())
+
+
+def test_hierarchy_reads_effects_and_buses(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / "b.bnk"
+    path.write_bytes(bank([
+        mixer(900, [100], effects=[(0, 50), (1, 51)], bus=60, values={wh.PROP_VOLUME: -12.0}),
+        sound(100, 7001, parent=900),
+        sound(101, 7002, parent=900, effects=[(0, 52)], override_fx=True, bypass=0x01),
+        bus(60, parent=61, effects=[(0, 50)], ducks=1), bus(61),
+        effect(50, wh.PLUGIN_COMPRESSOR, compressor()), effect(51, wh.PLUGIN_PARAMETRIC_EQ, bytes(56), custom=True),
+        effect(52, wh.PLUGIN_COMPRESSOR, compressor()),
+    ]))
+    h = wh.Hierarchy.load([path])
+    assert not h.unreadable
+    assert h.get(900).effects == (wh.EffectSlot(0, 50), wh.EffectSlot(1, 51)) and h.get(900).bus_id == 60
+    # A sound that does not override its parent's effects has those of its parent.
+    assert [(slot.effect_id, getattr(fx, "plugin_id", None)) for slot, fx in h.effects(h.get(100))] == [
+        (50, wh.PLUGIN_COMPRESSOR), (51, wh.PLUGIN_PARAMETRIC_EQ)]
+    (slot, fx), = h.effects(h.get(101))
+    assert fx is not None
+    assert slot == wh.EffectSlot(0, 52, bypassed=True) and fx.params == compressor()
+    assert h.get(51).custom and h.get(51).name == "Wwise Parametric EQ" and h.get(50).name == "Wwise Compressor"
+    assert h.output_bus(h.get(100)) == 60 and h.output_bus(h.get(101)) == 60
+    b = h.get(60)
+    assert isinstance(b, wh.Bus) and b.parent_id == 61 and [s.effect_id for s in b.effects] == [50]
+    assert [n.id for n in h.parents(b)] == [60, 61]
+    assert h.bus_effects(b)[0][1] is h.get(50)
+
+
+def test_compressor_of_a_node_applies_to_each_voice_before_its_volume(tmp_path: pathlib.Path) -> None:
+    play = [action(11, wh.ACTION_PLAY, 3, 100), event(1, [11])]
+    clip = ae.AnimClip("c", [kf([1])])
+    plain = renderer(effect_bank(tmp_path, [mixer(900, [100]), sound(100, 7001, parent=900)] + play)).mix(clip)
+    assert steady_level(plain) == pytest.approx(16000, rel=0.02)
+    # Compressor: -20 dB threshold, ratio 4. The mixer's -12 dB is applied after it, as WWise applies the voice
+    # volume when it mixes the voice into its bus: -6.2 dB becomes -20 + 13.8 / 4 = -16.5 dB, then -28.5 dB.
+    # Compressed after the volume, it would be -19.6 dB.
+    objects = [mixer(900, [100], effects=[(0, 50)], values={wh.PROP_VOLUME: -12.0}), sound(100, 7001, parent=900),
+               effect(50, wh.PLUGIN_COMPRESSOR, compressor())] + play
+    mix = renderer(effect_bank(tmp_path, objects)).mix_with_picks(clip)
+    assert 20 * np.log10(steady_level(mix.samples) / 32768) == pytest.approx(-28.5, abs=0.5)
+    assert mix.picks[0].status == wwise_audio.PickStatus.PLAYED
+
+
+def test_unsupported_and_bypassed_effects_are_not_rendered(tmp_path: pathlib.Path) -> None:
+    objects = [mixer(900, [100], effects=[(0, 51), (1, 50)], bypass=0x02), sound(100, 7001, parent=900),
+               effect(50, wh.PLUGIN_COMPRESSOR, compressor()), effect(51, wh.PLUGIN_HARMONIZER, bytes(40)),
+               action(11, wh.ACTION_PLAY, 3, 100), event(1, [11])]
+    mix = renderer(effect_bank(tmp_path, objects)).mix_with_picks(ae.AnimClip("c", [kf([1])]))
+    assert steady_level(mix.samples) == pytest.approx(16000, rel=0.02)
+    assert any("Wwise Harmonizer 51 of media 7001 not rendered" in line for line in mix.log)
+
+
+def test_compressor_of_a_bus_applies_to_the_mix_of_its_voices(tmp_path: pathlib.Path) -> None:
+    objects = [sound(100, 7001, bus=60), sound(101, 7002, bus=60), bus(60, parent=61, effects=[(0, 50)]), bus(61),
+               effect(50, wh.PLUGIN_COMPRESSOR, compressor(threshold=-30.0, ratio=10.0)),
+               action(11, wh.ACTION_PLAY, 3, 100), action(12, wh.ACTION_PLAY, 3, 101), event(1, [11, 12])]
+    r = renderer(effect_bank(tmp_path, objects))
+    mix = r.mix(ae.AnimClip("c", [kf([1])]))
+    # Two voices of -6.2 dB make -0.2 dB on the bus: 29.8 dB over the threshold, 3 dB after the compressor.
+    assert 20 * np.log10(steady_level(mix) / 32768) == pytest.approx(-30 + 29.8 / 10, abs=0.5)
+
+
+# ---------------------------------------------------------------------------
+# Picks
+
+def test_mix_with_picks_tells_what_each_keyframe_played(audio_dir: pathlib.Path) -> None:
+    r = renderer(audio_dir)
+    clip = ae.AnimClip("c", [kf([4], t=0), kf([2], [0.0], t=10), kf([2, 3], [0.9, 0.9], t=20), kf([999], t=30),
+                             kf([3], t=40), kf([6], t=50), ae.AnimHeadAngle(duration_ms=500)])
+    mix = r.mix_with_picks(clip, seed=3)
+    assert np.array_equal(mix.samples, r.mix(clip, seed=3))
+    s = wwise_audio.PickStatus
+    assert [(p.time_ms, p.event_id, p.status) for p in mix.picks] == [
+        (0, 4, s.PLAYED), (10, None, s.SILENCE), (20, None, s.INVALID), (30, 999, s.NOT_FOUND),
+        (40, 3, s.NO_SOUND), (50, 6, s.NO_SOUND)]
+    assert mix.picks[0].source_ids == (1002,) and not mix.picks[0].custom
+    assert "source plugin 0x650002" in mix.picks[5].detail
+    assert "add up to" in mix.picks[2].detail
+    assert r.render(clip).picks[0].status == s.PLAYED
+
+
+def test_picks_tell_why_media_did_not_play(audio_dir: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (audio_dir / "1002.wem").write_bytes(b"not a wem")
+    (audio_dir / "1004.wem").unlink()
+    r = renderer(audio_dir)
+    clip = ae.AnimClip("c", [kf([4]), kf([2], t=100), ae.AnimHeadAngle(duration_ms=500)])
+    picks = r.mix_with_picks(clip).picks
+    assert [p.status for p in picks] == [wwise_audio.PickStatus.DECODE_FAILED, wwise_audio.PickStatus.MEDIA_MISSING]
+    assert "1004" in picks[1].detail and picks[0].source_ids == ()
+    # A file that disappears after the renderer was created.
+    (audio_dir / "1004.wem").write_bytes(b"")
+    r = renderer(audio_dir)
+    (audio_dir / "1004.wem").unlink()
+    pick, = r.mix_with_picks(ae.AnimClip("c", [kf([2]), ae.AnimHeadAngle(duration_ms=500)])).picks
+    assert pick.status == wwise_audio.PickStatus.READ_FAILED
+
+    monkeypatch.setattr(audio, "decode_wem", fail_without_codebooks)
+    picks = renderer(audio_dir).mix_with_picks(ae.AnimClip("c", [kf([1])])).picks
+    assert picks[0].status == wwise_audio.PickStatus.NO_CODEBOOKS and "no codebooks" in picks[0].detail
+
+
+# ---------------------------------------------------------------------------
+# Registered and custom sounds
+
+USER_SOUND = 1 << 40
+
+
+def fail_without_codebooks(data: bytes) -> tuple[np.ndarray, int]:
+    raise ak_exception.AudioKineticIOError("no codebooks")
+
+
+def test_registered_sounds_play_like_the_sounds_of_the_banks(audio_dir: pathlib.Path) -> None:
+    r = renderer(audio_dir)
+    t = np.arange(44100) / 44100
+    r.register_sound(USER_SOUND, (0.25 * np.sin(2 * np.pi * 440 * t)).astype(np.float32), 44100, volume=0.5)
+    r.register_sound(USER_SOUND + 1, np.full((22320, 2), 4000, np.int16), 22320)
+    mix = r.mix_with_picks(ae.AnimClip("c", [kf([USER_SOUND], volume=0.5, t=100)]))
+    pick, = mix.picks
+    assert (pick.event_id, pick.status, pick.custom) == (USER_SOUND, wwise_audio.PickStatus.PLAYED, True)
+    start = round(0.1 * wwise_audio.SAMPLE_RATE)
+    assert not mix.samples[:start - 50].any()
+    # 0.25 of full scale, times the registered volume, times the keyframe's.
+    assert np.abs(mix.samples[start:start + wwise_audio.SAMPLE_RATE]).max() == pytest.approx(
+        0.25 * 32767 * 0.25, rel=0.02)
+    assert len(np.flatnonzero(mix.samples)) == pytest.approx(wwise_audio.SAMPLE_RATE, rel=0.01)
+    stereo = r.mix(ae.AnimClip("c", [kf([USER_SOUND + 1])]))
+    assert steady_level(stereo) == pytest.approx(4000, rel=0.01)
+    # The probability draw applies to them too.
+    assert r.mix_with_picks(ae.AnimClip("c", [kf([USER_SOUND], [0.0])])).picks[0].status == \
+        wwise_audio.PickStatus.SILENCE
+    # A registered sound replaces the event of the banks that has its ID.
+    r.register_sound(4, np.full(1000, 100, np.int16), 22320)
+    assert r.mix_with_picks(ae.AnimClip("c", [kf([4])])).picks[0].custom
+    r.unregister_sound(4)
+    assert r.mix_with_picks(ae.AnimClip("c", [kf([4])])).picks[0].source_ids == (1002,)
+    with pytest.raises(ValueError):
+        r.register_sound(-1, np.zeros(10, np.int16), 22320)
+    with pytest.raises(ValueError):
+        r.register_sound(5, np.zeros(10, np.int16), 0)
+    with pytest.raises(ValueError):
+        r.register_sound(5, np.zeros((2, 2, 2), np.int16), 22320)
+
+
+class CustomSounds:
+    """ A custom_sound function that knows USER_SOUND and records what it is asked. """
+
+    def __init__(self) -> None:
+        self.asked: list[int] = []
+
+    def __call__(self, event_id: int) -> tuple[np.ndarray, float] | None:
+        self.asked.append(event_id)
+        return (np.full(2000, 3000, np.int16), 11160) if event_id == USER_SOUND else None
+
+
+def test_custom_sound_resolves_ids_that_are_not_in_the_banks(audio_dir: pathlib.Path) -> None:
+    custom = CustomSounds()
+    r = wwise_audio.AnimAudioRenderer.from_audio_dir(audio_dir, rng=random.Random(1), custom_sound=custom)
+    # USER_SOUND + 2 is not event 2: IDs from 2 ** 32 are never looked up in the banks.
+    clip = ae.AnimClip("c", [kf([USER_SOUND]), kf([4], t=500), kf([USER_SOUND + 2], t=900)])
+    picks = r.mix_with_picks(clip).picks
+    assert [p.status for p in picks] == [wwise_audio.PickStatus.PLAYED, wwise_audio.PickStatus.PLAYED,
+                                         wwise_audio.PickStatus.NOT_FOUND]
+    assert picks[0].custom and not picks[1].custom
+    # It is not asked about the events of the banks.
+    assert custom.asked == [USER_SOUND, USER_SOUND + 2]
+
+
+def test_renderer_without_banks_plays_registered_sounds_only(caplog: pytest.LogCaptureFixture) -> None:
+    r = wwise_audio.AnimAudioRenderer.empty()
+    r.register_sound(USER_SOUND, np.full(5000, 2000, np.int16), 22320)
+    mix = r.mix_with_picks(ae.AnimClip("c", [kf([USER_SOUND]), kf([12345], t=100)]))
+    assert mix.samples.any() and mix.picks[1].status == wwise_audio.PickStatus.NOT_FOUND
+    assert "not in the sound banks" not in caplog.text
+
+
+def test_user_sound_ids_fit_in_animation_files(tmp_path: pathlib.Path) -> None:
+    clip = ae.AnimClip("c", [kf([USER_SOUND + 7, 1234])])
+    path = tmp_path / "c.bin"
+    with open(path, "wb") as f:
+        ae.AnimClips([clip]).to_fb_stream(f)
+    keyframe, = ae.AnimClips.from_fb_file(str(path)).clips[0].keyframes
+    assert isinstance(keyframe, ae.AnimRobotAudio)
+    assert [int(i) for i in keyframe.audio_event_ids] == [USER_SOUND + 7, 1234]
+
+
+def test_client_plays_registered_sounds(load_client: Any, audio_dir: pathlib.Path,
+                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    cli = load_client()
+    cli.register_anim_sound(USER_SOUND, np.full(5000, 2000, np.int16), 22320)
+    assert cli.anim_audio_mixer.sounds is cli.anim_sounds
+    assert cli._mix_anim_audio(ae.AnimClip("c", [kf([USER_SOUND])]))
+    cli.unregister_anim_sound(USER_SOUND)
+    assert not cli._mix_anim_audio(ae.AnimClip("c", [kf([USER_SOUND])]))
+    # Without the sound resources, the client still plays registered sounds.
+    monkeypatch.setattr(util, "get_cozmo_sound_dir", lambda: audio_dir / "missing")
+    bare = client.Client()
+    assert vars(bare)["anim_audio_mixer"] is None
+    bare.register_anim_sound(USER_SOUND, np.full(5000, 2000, np.int16), 22320)
+    assert isinstance(bare.anim_audio_mixer, wwise_audio.AnimAudioRenderer)
+    bare._load_anim_audio()
+    assert bare._mix_anim_audio(ae.AnimClip("c", [kf([USER_SOUND])]))

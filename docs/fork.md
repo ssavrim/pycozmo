@@ -72,8 +72,11 @@ cli.play_anim(name, allowed_types=(anim_encoder.AnimProceduralFace,
 
 `cli.play_anim(name)` plays original animations with their sound. `Client` renders it with
 `pycozmo.wwise_audio.AnimAudioRenderer`, which applies the volumes, loops and other container settings of the sound
-banks (see `docs/specs/animation-audio.md`), and falls back to upstream's `AnimAudioMixer` if it cannot load the
-sound banks. Set `cli.anim_audio_mixer = None` to mute them. To play clips of the animation library with sound, use:
+banks (see `docs/specs/animation-audio.md`): band-limited resampling, the filters and the Wwise Compressor of the
+voice, and the buses. It falls back to upstream's `AnimAudioMixer` if it cannot load the sound banks. Set
+`cli.anim_audio_mixer = None` to mute them. `cli.register_anim_sound(event_id, samples, rate)` plays a sound of your
+own for an event ID of the clips (use IDs from 2 ** 40), and `AnimAudioRenderer.mix_with_picks(clip)` tells which
+event and media each keyframe played, or why it played nothing. To play clips of the animation library with sound, use:
 
 ```python
 from pycozmo import anim_library

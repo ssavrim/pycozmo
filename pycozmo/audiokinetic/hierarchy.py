@@ -4,11 +4,12 @@ AudioKinetic Wwise sound bank hierarchy (HIRC) reader, bank version 120.
 
 Reads the objects needed to resolve an event to media: events, actions, sounds,
 random/sequence, switch and layer containers, actor-mixers, with their parent,
-properties and randomizer ranges, and the media embedded in banks (DIDX/DATA).
+properties, randomizer ranges, output bus and effects, the buses and their effects,
+the effect plugins with their parameters, and the media embedded in banks (DIDX/DATA).
 
 Each object of a supported type is read completely; an object that does not end
 exactly where the bank says is reported as unreadable instead of being trusted.
-Music objects, buses, effects and attenuations are kept as ``Node`` with their type only.
+Music objects and attenuations are kept as ``Node`` with their type only.
 
 Specification: ``docs/specs/wwise-banks.md``.
 
@@ -43,12 +44,22 @@ __all__ = [
     "SCOPE_ALL",
     "SCOPE_ALL_EXCEPT",
 
+    "PLUGIN_COMPRESSOR",
+    "PLUGIN_EXPANDER",
+    "PLUGIN_PEAK_LIMITER",
+    "PLUGIN_PARAMETRIC_EQ",
+    "PLUGIN_HARMONIZER",
+    "PLUGIN_NAMES",
+
+    "EffectSlot",
     "Node",
     "Sound",
     "RanSeqContainer",
     "SwitchContainer",
     "LayerContainer",
     "ActorMixer",
+    "Bus",
+    "Effect",
     "Action",
     "Event",
     "EmbeddedMedia",
@@ -80,20 +91,53 @@ SCOPE_ELEMENT = (0x02, 0x03)
 SCOPE_ALL = (0x04, 0x05)
 SCOPE_ALL_EXCEPT = (0x08, 0x09)
 
+# Effect plugin IDs (company 0, type 3: effect).
+PLUGIN_PARAMETRIC_EQ = 0x00690003
+PLUGIN_COMPRESSOR = 0x006C0003
+PLUGIN_EXPANDER = 0x006D0003
+PLUGIN_PEAK_LIMITER = 0x006E0003
+PLUGIN_HARMONIZER = 0x008A0003
+PLUGIN_NAMES = {
+    PLUGIN_PARAMETRIC_EQ: "Wwise Parametric EQ",
+    PLUGIN_COMPRESSOR: "Wwise Compressor",
+    PLUGIN_EXPANDER: "Wwise Expander",
+    PLUGIN_PEAK_LIMITER: "Wwise Peak Limiter",
+    PLUGIN_HARMONIZER: "Wwise Harmonizer",
+}
+
 _HIRC_SOUND = 2
 _HIRC_ACTION = 3
 _HIRC_EVENT = 4
 _HIRC_RANSEQ = 5
 _HIRC_SWITCH = 6
 _HIRC_ACTOR_MIXER = 7
+_HIRC_BUS = 8
 _HIRC_LAYER = 9
+_HIRC_FX_SHARE_SET = 18
+_HIRC_FX_CUSTOM = 19
+_HIRC_AUX_BUS = 20
+# Bit of the effect bypass bits that bypasses all the effects of an object.
+_BYPASS_ALL = 0x10
 
 Value = Union[int, float]
 
 
+@dataclasses.dataclass(frozen=True)
+class EffectSlot:
+    """ An effect inserted on a node or a bus: the ID of an ``Effect`` (share set or custom) and its position. """
+    index: int
+    effect_id: int
+    bypassed: bool = False
+
+
 @dataclasses.dataclass
 class Node:
-    """ Hierarchy object. ``props`` and ``ranges`` (randomizer min, max) are keyed by property ID. """
+    """
+    Hierarchy object. ``props`` and ``ranges`` (randomizer min, max) are keyed by property ID.
+
+    ``bus_id`` is the output bus that the node sets (0: its parent's). ``effects`` are its effect slots, which
+    replace those of its parents if ``override_effects`` is set.
+    """
     id: int
     type: int
     bank: str = ""
@@ -101,6 +145,9 @@ class Node:
     props: Dict[int, Value] = dataclasses.field(default_factory=dict)
     ranges: Dict[int, Tuple[Value, Value]] = dataclasses.field(default_factory=dict)
     children: Tuple[int, ...] = ()
+    bus_id: int = 0
+    effects: Tuple[EffectSlot, ...] = ()
+    override_effects: bool = False
 
 
 @dataclasses.dataclass
@@ -136,6 +183,25 @@ class LayerContainer(Node):
 @dataclasses.dataclass
 class ActorMixer(Node):
     pass
+
+
+@dataclasses.dataclass
+class Bus(Node):
+    """ Bus (or auxiliary bus) of the master-mixer hierarchy; ``parent_id`` is its parent bus. """
+
+
+@dataclasses.dataclass
+class Effect:
+    """ Effect plugin (FxShareSet or FxCustom object) and its parameter block. """
+    id: int
+    plugin_id: int
+    params: bytes = b""
+    custom: bool = False
+    bank: str = ""
+
+    @property
+    def name(self) -> str:
+        return PLUGIN_NAMES.get(self.plugin_id, "plugin {:#010x}".format(self.plugin_id))
 
 
 @dataclasses.dataclass
@@ -253,15 +319,33 @@ def _read_exceptions(r: _Reader) -> Tuple[int, ...]:
     return tuple(ids)
 
 
-def _read_node_base(r: _Reader, node: Node, feedback: bool) -> None:
-    # Effects.
-    r.u8()                                  # bIsOverrideParentFX
+def _read_effects(r: _Reader) -> Tuple[EffectSlot, ...]:
     num_fx = r.u8()
-    if num_fx:
-        r.u8()                              # bitsFXBypass
-        r.skip(num_fx * 7)                  # index, fx ID, is share set, is rendered
+    if not num_fx:
+        return ()
+    bypass = r.u8()
+    slots = []
+    for _ in range(num_fx):
+        index = r.u8()
+        effect_id = r.u32()
+        r.u8()                              # is share set
+        r.u8()                              # is rendered
+        slots.append(EffectSlot(index, effect_id, bool(bypass & _BYPASS_ALL or bypass & (1 << index))))
+    return tuple(sorted(slots, key=lambda slot: slot.index))
+
+
+def _skip_states(r: _Reader) -> None:
+    for _ in range(r.u32()):
+        r.u32()                             # state group ID
+        r.u8()                              # sync type
+        r.skip(r.u16() * 8)                 # states
+
+
+def _read_node_base(r: _Reader, node: Node, feedback: bool) -> None:
+    node.override_effects = bool(r.u8())
+    node.effects = _read_effects(r)
     r.u8()                                  # bOverrideAttachmentParams
-    r.u32()                                 # OverrideBusId
+    node.bus_id = r.u32()                   # OverrideBusId
     node.parent_id = r.u32()
     r.u8()                                  # priority and MIDI flags
     node.props, node.ranges = _read_props(r)
@@ -282,11 +366,7 @@ def _read_node_base(r: _Reader, node: Node, feedback: bool) -> None:
         r.skip(16)
     # Advanced settings.
     r.skip(6)
-    # States.
-    for _ in range(r.u32()):
-        r.u32()
-        r.u8()
-        r.skip(r.u16() * 8)
+    _skip_states(r)
     _skip_rtpc(r)
     if feedback:
         r.u32()                             # feedback bus
@@ -294,6 +374,23 @@ def _read_node_base(r: _Reader, node: Node, feedback: bool) -> None:
 
 def _read_children(r: _Reader) -> Tuple[int, ...]:
     return r.ids(r.u32())
+
+
+def _read_bus(r: _Reader, bus: Bus) -> None:
+    bus.parent_id = r.u32()                 # OverrideBusId: the parent bus
+    count = r.u8()
+    ids = [r.u8() for _ in range(count)]
+    bus.props = {i: _prop_value(r, i) for i in ids}
+    r.skip(9)                               # flags, max instances, channel configuration, HDR flags
+    r.s32()                                 # recovery time
+    r.f32()                                 # maximum duck volume
+    r.skip(r.u32() * 18)                    # ducks: bus, volume, fade out and in times, curve, property
+    bus.effects = _read_effects(r)
+    r.u32()                                 # mixer plugin ID
+    r.u8()                                  # mixer plugin is a share set
+    r.u8()                                  # bOverrideAttachmentParams
+    _skip_rtpc(r)
+    _skip_states(r)
 
 
 def _read_object(obj_type: int, obj_id: int, r: _Reader, feedback: bool) -> Any:
@@ -378,6 +475,18 @@ def _read_object(obj_type: int, obj_id: int, r: _Reader, feedback: bool) -> Any:
         _read_node_base(r, mx, feedback)
         mx.children = _read_children(r)
         return mx
+    if obj_type in (_HIRC_BUS, _HIRC_AUX_BUS):
+        bus = Bus(obj_id, obj_type)
+        _read_bus(r, bus)
+        return bus
+    if obj_type in (_HIRC_FX_SHARE_SET, _HIRC_FX_CUSTOM):
+        fx = Effect(obj_id, r.u32(), custom=obj_type == _HIRC_FX_CUSTOM)
+        size = r.u32()
+        if r.pos + size > r.end:
+            raise exception.AudioKineticFormatError("Object shorter than expected.")
+        fx.params = r.data[r.pos:r.pos + size]
+        r.pos = r.end                       # media, RTPC and initial values of the plugin are not needed
+        return fx
     r.pos = r.end
     return Node(obj_id, obj_type)
 
@@ -458,6 +567,36 @@ class Hierarchy:
 
     def get(self, obj_id: int) -> Any:
         return self.objects.get(obj_id)
+
+    def effects(self, node: Node) -> List[Tuple[EffectSlot, Optional[Effect]]]:
+        """
+        Effect slots that apply to the sounds of a node, in order, with their effect (None if not loaded): those of
+        the nearest of the node and its ancestors that overrides its parent's effects, or else of the top one.
+        """
+        owner = node
+        for owner in self.parents(node):
+            if owner.override_effects:
+                break
+        result: List[Tuple[EffectSlot, Optional[Effect]]] = []
+        for slot in owner.effects:
+            effect = self.objects.get(slot.effect_id)
+            result.append((slot, effect if isinstance(effect, Effect) else None))
+        return result
+
+    def output_bus(self, node: Node) -> int:
+        """ ID of the output bus of a node: the first one that the node or one of its ancestors sets, or 0. """
+        for current in self.parents(node):
+            if current.bus_id:
+                return current.bus_id
+        return 0
+
+    def bus_effects(self, bus: Bus) -> List[Tuple[EffectSlot, Optional[Effect]]]:
+        """ Effect slots of a bus, in order, with their effect (None if not loaded). """
+        result: List[Tuple[EffectSlot, Optional[Effect]]] = []
+        for slot in bus.effects:
+            effect = self.objects.get(slot.effect_id)
+            result.append((slot, effect if isinstance(effect, Effect) else None))
+        return result
 
     def parents(self, node: Node) -> List[Node]:
         """ The node and its ancestors, nearest first. """
