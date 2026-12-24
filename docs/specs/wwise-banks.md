@@ -45,8 +45,8 @@ Property identifiers:
 
 In order:
 
-1. Effects: `uint8 override`, `uint8 n`; if `n > 0`: `uint8 bypass bits`, then `n × 7 bytes`.
-2. `uint8 override attachment`, `uint32 override bus`, `uint32 parent id`, `uint8 flags`.
+1. Effects: `uint8 override parent's effects`, effect list (below).
+2. `uint8 override attachment`, `uint32 output bus` (0: the parent's), `uint32 parent id`, `uint8 flags`.
 3. Property bundle.
 4. Positioning: `uint8 bits`; if bits 0 and 3 are set: `uint8 3D bits`, `uint32 attenuation`; if
    `(3D bits & 3) != 1`: `uint8 path mode`, `int32 transition time`, `uint32 v`, `v × 16 bytes`,
@@ -68,9 +68,17 @@ In order:
 | 6 | Switch container | node base; `uint8 group type, uint32 group id, uint32 default switch, uint8 continuous validation`; children; `uint32 n`, each `uint32 switch id, uint32 m, m × uint32 node`; `uint32 k, k × 14 bytes` |
 | 7 | Actor-mixer | node base; children |
 | 9 | Layer container | node base; children; `uint32 layers`, each `uint32 id`, RTPC list, `uint32 crossfade parameter, uint8 type, uint32 n`, each `uint32 child, uint32 points, points × 12 bytes`; `uint8 continuous validation` |
+| 8, 20 | Bus, auxiliary bus | `uint32 parent bus`; property bundle without ranges; `uint8 flags, uint8 flags, uint16 max instances, uint32 channel configuration, uint8 HDR flags`; `int32 recovery time, float32 max duck volume, uint32 n`, `n × 18 bytes` (ducks); effect list; `uint32 mixer plugin, uint8 is share set`; `uint8 override attachment`; RTPC list; states |
+| 18, 19 | Effect share set, custom effect | `uint32 plugin id` (company and type in the low 16 bits; `0x006C0003` Wwise Compressor, `0x006D0003` Expander, `0x006E0003` Peak Limiter, `0x00690003` Parametric EQ, `0x008A0003` Harmonizer), `uint32 size`, parameter block; the rest is not read |
 | others | — | kept as a node with its type |
 
 Children: `uint32 n, n × uint32 id`.
+
+Effect list: `uint8 n`; if `n > 0`: `uint8 bypass bits` (bit *i*: slot *i*, bit 4: all), then
+`n × (uint8 slot, uint32 effect id, uint8 is share set, uint8 is rendered)`.
+
+Wwise Compressor parameter block (22 bytes): `float32 threshold (dB), ratio, attack (s), release (s),
+output gain (dB)`, `uint8 process LFE, uint8 channel link`.
 
 Actions (high byte of the type) and their parameters:
 

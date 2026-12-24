@@ -5,6 +5,9 @@ Sound of the fork's Client: animation sound with the settings of the WWise sound
 """
 
 import struct
+from typing import Any
+
+import numpy as np
 
 from .. import anim
 from .. import anim_audio
@@ -31,6 +34,32 @@ class SoundMixin(client_upstream.Client):
     # play animations without sound.
     anim_audio_mixer: anim_audio.AnimAudioMixer | wwise_audio.AnimAudioRenderer | None  # type: ignore[assignment]
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        #: Sounds played for the event IDs of RobotAudio keyframes, e.g. user sounds, by the mixers that the client
+        #: creates. See ``register_anim_sound()``.
+        self.anim_sounds = wwise_audio.SoundRegistry()
+        super().__init__(*args, **kwargs)
+
+    def register_anim_sound(self, event_id: int, samples: np.ndarray, sample_rate: float,
+                            volume: float = 1.0) -> None:
+        """
+        Play a sound for an event ID of RobotAudio keyframes in ``play_anim()``, mixed like the sounds of the sound
+        banks (keyframe volume and probabilities), see ``wwise_audio.SoundRegistry.register()``. Use IDs from 2 ** 40,
+        which no WWise event can take; a registered sound replaces the event of the sound banks that has its ID.
+
+        If the client has no mixer, e.g. without Cozmo's sound resources, it creates one that plays registered sounds
+        only. Upstream's AnimAudioMixer, used when the sound banks cannot be read, does not play them.
+        """
+        self.anim_sounds.register(event_id, samples, sample_rate, volume)
+        if self.anim_audio_mixer is None:
+            self.anim_audio_mixer = wwise_audio.AnimAudioRenderer.empty(sounds=self.anim_sounds)
+        elif isinstance(self.anim_audio_mixer, anim_audio.AnimAudioMixer):
+            logger_animation.warning("The animation sound mixer cannot play registered sounds.")
+
+    def unregister_anim_sound(self, event_id: int) -> None:
+        """ Forget the sound registered for an event ID. """
+        self.anim_sounds.unregister(event_id)
+
     def load_anims(self, anim_dir: str | None = None) -> None:
         """Load animation clips; optionally provide a directory of extracted assets.
 
@@ -56,14 +85,16 @@ class SoundMixin(client_upstream.Client):
         AnimAudioRenderer applies the settings of the sound banks. If it can't load them, AnimAudioMixer, which ignores
         these settings, replaces it.
         """
-        self.anim_audio_mixer = None
+        # Registered sounds play even without the sound resources.
+        self.anim_audio_mixer = wwise_audio.AnimAudioRenderer.empty(sounds=self.anim_sounds) \
+            if len(self.anim_sounds) else None
         sound_dir = util.get_cozmo_sound_dir()
         if not sound_dir.is_dir():
             logger_animation.warning("Sound resources not found in {}. Animations play without sound.".format(
                 sound_dir))
             return
         try:
-            renderer = wwise_audio.AnimAudioRenderer.from_audio_dir(sound_dir)
+            renderer = wwise_audio.AnimAudioRenderer.from_audio_dir(sound_dir, sounds=self.anim_sounds)
             if not any(isinstance(obj, hierarchy.Event) for obj in renderer.resolver.hierarchy.objects.values()):
                 raise exception.ResourcesNotFound("no sound events")
             self.anim_audio_mixer = renderer
