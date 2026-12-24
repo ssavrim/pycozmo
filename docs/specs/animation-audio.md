@@ -91,7 +91,7 @@ stops it.
   (0–100) maps to a cut-off with Audiokinetic's table ("Associating low-pass and high-pass filter
   values with their corresponding cut-off frequencies", Wwise Help): LPF falls in a line from
   20 kHz at 0 to 7 kHz at 30, then by a constant ratio per step to 17 Hz at 100; HPF *h* cuts where
-  LPF 100 − *h* does (HPF 20: 94 Hz). A low-pass cut-off above 95 % of 11,160 Hz is not applied.
+  LPF 100 − *h* does (HPF 20: 95 Hz). A low-pass cut-off above 95 % of 11,160 Hz is not applied.
 - The passes of the media (loops) then go through its effects as one signal, and only then is the
   volume applied, as Wwise applies the volume of a voice when it mixes it into its bus.
 - Effects: the **Wwise Compressor** (plugin `0x006C0003`) is rendered. Parameters: threshold (dB),

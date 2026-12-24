@@ -99,7 +99,7 @@ def filter_cutoff_hz(value: float, highpass: bool) -> float:
     low-pass and high-pass filter values with their corresponding cut-off frequencies", in the WWise Help). The table
     has this shape: LPF 0 is 20 kHz (no filtering) and the cut-off falls in a line to 7 kHz at 30, then by a constant
     ratio per step down to 17 Hz at 100. An HPF value h cuts where the LPF value 100 - h does: HPF 0 is 17 Hz (no
-    filtering), 20 is about 94 Hz, 70 is 7 kHz and 100 is 20 kHz.
+    filtering), 20 is about 95 Hz, 70 is 7 kHz and 100 is 20 kHz.
     """
     v = min(max(float(value), 0.0), 100.0)
     if highpass:
