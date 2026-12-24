@@ -406,6 +406,9 @@ class MotionMixin(RobotStateMixin, AnimationsMixin):
 
         audio_pkts are the sound, one packet per animation frame from the start of the clip. The animation is extended
         until the sound ends. A sound longer than the length limit is cut.
+
+        A keyframe goes in the frame of 1000/30 ms that is closest to its time. An OutputAudio packet of the clip that
+        falls in a frame that already has one goes in the next frame without one, with a warning.
         """
         # This method doesn't call super(): it replaces upstream's, and test doubles call it on objects that are not
         # a Client.
@@ -423,12 +426,22 @@ class MotionMixin(RobotStateMixin, AnimationsMixin):
         max_seconds = anim_controller.AnimationController.MAX_ANIMATION_SECONDS
         if times and times[-1] - start >= max_seconds * 1000:
             raise ValueError(f"Animation exceeds {max_seconds:g} seconds.")
+        moved_audio = 0
         for at in times:
             index = round((at - start) * robot.FRAME_RATE / 1000)
             frame = frames.setdefault(index, [None, None, {}])
             for action in ppclip.keyframes[at]:
                 if isinstance(action, protocol_encoder.OutputAudio):
-                    frame[0] = action
+                    if frame[0] is None:
+                        frame[0] = action
+                        continue
+                    # A frame plays one audio packet: rather than drop 1/30 s of sound, play it in the next frame
+                    # that has none. Keyframes on a 33 ms grid fall twice in the same frame about every 100 frames.
+                    free = index + 1
+                    while frames.get(free, (None,))[0] is not None:
+                        free += 1
+                    frames.setdefault(free, [None, None, {}])[0] = action
+                    moved_audio += 1
                 elif isinstance(action, protocol_encoder.DisplayImage):
                     frame[1] = action
                 elif isinstance(action, _ANIMATION_ACTIONS):
@@ -437,6 +450,9 @@ class MotionMixin(RobotStateMixin, AnimationsMixin):
                     frame[2][type(action)] = action
                 else:
                     raise ValueError("Unsupported packet in animation: {}.".format(type(action).__name__))
+        if moved_audio:
+            logger.warning("%d audio packet(s) of the animation fell in a frame that already had one and were moved "
+                           "to the next free frame. Frames are %.2f ms long.", moved_audio, 1000 / robot.FRAME_RATE)
         num_frames = max(frames) + 1 if frames else 0
         if num_frames + 2 > min(max_seconds * robot.FRAME_RATE, anim_controller.AnimationQueue.MAXLEN):
             raise ValueError(f"Animation exceeds the {max_seconds:g}-second playback limit.")
