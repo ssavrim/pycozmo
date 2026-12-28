@@ -110,6 +110,17 @@ therefore also keeps the bytes sent but not yet reported as played (`AnimationSt
 6000: a frame takes the ID and the payload of each of its packets. Discarded bytes are never counted as played, so a
 frame held while the robot plays nothing for half a second is sent anyway.
 
+Frames that the robot never counts as played would stay in the lead for good: frames then went at 15 per second
+outside animations, and every animation with sound ended on its playback timeout, until the next connection. When the
+robot plays much less than 30 frames per second for two seconds while the lead says that it has frames waiting, the
+controller removes from the lead the frames that the robot never played. A lead below 0 is reset to 0, and at most
+`MAX_BURST` frames go back to back. An animation is cancelled on its timeout only while frames of it remain to be sent:
+once its end is sent, the timeout ends it without clearing what was queued after it, such as sound queued with
+`play_audio()`. `AnimationController.sound_pending()` tells whether sound is queued or not yet reported as played by the
+robot. The logger `pycozmo.animation.stream` reports, at debug level, each animation submitted, streamed and played,
+the frames cleared by a cancellation, lead corrections and, every 5 s, the frames sent and played, holds for room,
+capped bursts and late ticks of the controller thread. The cancellation warning gives the same figures.
+
 Animation keyframes:
 
 - `AnimHead` and `AnimLift` carry a 16-bit duration in milliseconds. Angle and height variability of original

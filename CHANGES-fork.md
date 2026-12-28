@@ -6,6 +6,14 @@ What the fork changes on top of upstream PyCozmo (see [FORK.md](FORK.md)). Upstr
 
 Unreleased
 ----------
+- `AnimationController` no longer lets frames that the robot never counts as played inflate the lead of frames for good:
+    after they did, frames went at 15 per second outside animations and every animation with sound timed out until the
+    next connection. The lead is corrected when the robot plays much less than 30 frames per second while it should
+    have frames, never goes below 0, and at most `MAX_BURST` frames go back to back. The playback timeout cancels an
+    animation only while frames of it remain to be sent; after its end is sent it ends the animation and keeps the queue
+    (sound queued with `play_audio()` after it), and frames held for room in the buffer of the robot extend it.
+    `cancel_anim()` clears `playing_animation`. New `AnimationController.sound_pending()`. The logger
+    `pycozmo.animation.stream` and the cancellation warning describe the stream for diagnosis on a robot.
 - The animation sound renderer (`pycozmo.wwise_audio`) comes closer to WWise:
     - It renders the Wwise Compressor of the sound banks, on the voice where it is inserted (Cozmo's voice) and on
       buses, before the voice's volume as in WWise. The bank reader reads the effects of objects, the buses and the
