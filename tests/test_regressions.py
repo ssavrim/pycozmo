@@ -51,7 +51,8 @@ def test_animation_controller_keeps_a_lead_on_the_robot():
     ctrl.streaming_animation = True
     ctrl.frames_sent = 3
     ctrl._on_animation_state(None, _report(500 + 3 + 100))
-    assert ctrl.lead() < 0 and ctrl.frame_sleeps() == 1
+    # The robot never plays more than it was sent: the lead does not go below 0.
+    assert ctrl.lead() == 0 and ctrl.frame_sleeps() == 1
 
 
 def test_sound_lead_fits_the_buffer_of_the_robot():

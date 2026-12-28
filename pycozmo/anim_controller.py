@@ -4,10 +4,12 @@ Animation controller for audio, image, and animation playback.
 
 """
 
+import logging
 import time
 from typing import TYPE_CHECKING, Any
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from threading import Thread, Lock, RLock, current_thread
 from collections import deque
 
@@ -22,6 +24,25 @@ from . import image_encoder
 
 if TYPE_CHECKING:
     from .client import Client
+
+
+#: How frames are streamed to the robot and what it reports, for diagnosis on a robot. Debug level, under
+#: "pycozmo.animation".
+logger_stream = logging.getLogger("pycozmo.animation.stream")
+
+
+@dataclass
+class _Submission:
+    """ The animation being streamed, for the playback deadline and the diagnosis of an overrun. """
+    at: float
+    #: Playback length in frames, for the deadline, and frames queued.
+    num_frames: int
+    queued: int
+    budget: float
+    frames_before: int
+    anim_id: int | None = None
+    end_sent_at: float | None = None
+    held: int = 0
 
 
 class AnimationQueue:
@@ -129,6 +150,18 @@ class AnimationController:
     PLAYBACK_GRACE_SECONDS = 3 * STALL_TIMEOUT
     #: Allowed slowdown of playback: the frame timer never catches up after a late frame, and holds delay frames.
     PLAYBACK_SLOWDOWN = 1.25
+    #: Frames the robot never counts as played, such as those that did not fit in its buffer, stay in the lead for
+    #: good: past LEAD_FRAMES + LEAD_SLACK, frames went at 15 per second outside animations and the end of every
+    #: animation came too late, until the next connection. The robot plays 30 frames per second while it has some.
+    #: Over RESYNC_WINDOW, a robot that played less than RESYNC_PLAY_RATIO of that while the lead never fell below
+    #: RESYNC_MIN_LEAD went without frames: after two such windows in a row, the lead loses its smallest value.
+    RESYNC_WINDOW = 1.0
+    RESYNC_MIN_LEAD = 3
+    RESYNC_PLAY_RATIO = 0.75
+    #: Most frames sent back to back to fill the lead, whatever the reports say.
+    MAX_BURST = LEAD_FRAMES + LEAD_SLACK
+    #: Period of the debug summary of the stream.
+    STATS_PERIOD = 5.0
 
     def __init__(self, cli: "Client") -> None:
         self.cli = cli
@@ -156,6 +189,20 @@ class AnimationController:
         self._end_frame: int | None = None
         #: Completion was already reported from the frame count or an automatic cancellation.
         self._completed_locally = False
+        #: Number of the last frame sent with sound (frames_sent after it), and when it was sent.
+        self._last_sound_frame: int | None = None
+        self._last_sound_at = 0.0
+        self._submission: _Submission | None = None
+        #: Frames sent back to back so far.
+        self._burst = 0
+        #: Start of the current starvation window: time, frames played, smallest lead since.
+        self._resync_window: tuple[float, int, int] | None = None
+        self._starved_windows = 0
+        #: The robot's count of frames that it dropped, from AnimationState.
+        self.robot_drop_count: int | None = None
+        self._stats: dict[str, int] = {}
+        self._stats_at = 0.0
+        self._stats_played: int | None = None
         # Whether an image, displayed with display_image(), is shown. Procedural face is paused while it is.
         self.image_displayed = False
         self.last_image_pkt = protocol_encoder.DisplayImage(image=b"\x3f\x3f")
@@ -182,6 +229,9 @@ class AnimationController:
         self.frames_sent = 0
         self.num_audio_frames_played = None
         self._played_base = None
+        self._last_sound_frame = None
+        self._resync_window = None
+        self._starved_windows = 0
         self._reset_byte_count()
         self.thread = Thread(daemon=True, name=AnimationController.__name__, target=self._run)
         self.stop_flag = False
@@ -207,26 +257,76 @@ class AnimationController:
             self._update_animation_state(pkt)
 
     def _update_animation_state(self, pkt: protocol_encoder.AnimationState) -> None:
-        if self._played_base is None:
+        played = pkt.num_audio_frames_played
+        if self._played_base is None or (self.num_audio_frames_played is not None
+                                         and played < self.num_audio_frames_played):
+            if self._played_base is not None:
+                logger_stream.debug("The robot's count of frames played went back from %d to %d: counting again.",
+                                    self.num_audio_frames_played, played)
             # Assume everything sent so far has been played; this underestimates
             # the lead by the frames in flight, which only adds margin.
-            self._played_base = pkt.num_audio_frames_played - self.frames_sent
-        self.num_audio_frames_played = pkt.num_audio_frames_played
+            self._played_base = played - self.frames_sent
+            self._resync_window = None
+        self.num_audio_frames_played = played
+        lead = self.lead()
+        if lead is not None and lead < 0:
+            # The robot never plays more than it was sent: a negative lead sent frames back to back.
+            self._played_base = played - self.frames_sent
+        self.robot_drop_count = getattr(pkt, "client_drop_count", None)
         if pkt.num_anim_bytes_played != self.num_anim_bytes_played:
             self.num_anim_bytes_played = pkt.num_anim_bytes_played
             self._progress_at = time.monotonic()
         if self._bytes_base is None:
             self._bytes_base = pkt.num_anim_bytes_played - self.bytes_sent
+        pending = self.bytes_pending()
+        if pending is not None and pending < 0:
+            self._bytes_base = int(pkt.num_anim_bytes_played) - self.bytes_sent
+        self._check_starvation(time.monotonic())
         # The robot does not always send AnimationEnded (not when the animation has sound): the
         # animation is also over when it has played every frame sent up to EndAnimation.
         lead = self.lead()
         if self._end_frame is not None and lead is not None and lead <= self.frames_sent - self._end_frame:
             self._end_frame = None
+            submission = self._submission
+            if submission is not None:
+                logger_stream.debug("Animation %s played %.2f s after its submission.", submission.anim_id,
+                                    time.monotonic() - submission.at)
             self._finish_animation(locally=True)
+
+    def _check_starvation(self, now: float) -> None:
+        """ Remove from the lead the frames that the robot will never play (see RESYNC_WINDOW). """
+        lead = self.lead()
+        played = self.num_audio_frames_played
+        if lead is None or played is None:
+            return
+        window = self._resync_window
+        if window is None:
+            self._resync_window = (now, played, lead)
+            return
+        start, played_at_start, smallest = window
+        smallest = min(smallest, lead)
+        if now - start < self.RESYNC_WINDOW:
+            self._resync_window = (start, played_at_start, smallest)
+            return
+        expected = (now - start) * robot.FRAME_RATE
+        starved = smallest >= self.RESYNC_MIN_LEAD and played - played_at_start < self.RESYNC_PLAY_RATIO * expected
+        self._starved_windows = self._starved_windows + 1 if starved else 0
+        if self._starved_windows >= 2:
+            assert self._played_base is not None
+            self._played_base -= smallest
+            self._starved_windows = 0
+            self._count("resyncs")
+            logger_stream.debug("The robot played %d frames in %.2f s with a lead of at least %d: %d frames were "
+                                "never played, the lead is now %s.", played - played_at_start, now - start,
+                                smallest, smallest, self.lead())
+        lead = self.lead()
+        assert lead is not None
+        self._resync_window = (now, played, lead)
 
     def _finish_animation(self, *, locally: bool = False, cancelled: bool = False) -> None:
         self._completed_locally = locally
         self.playing_animation = False
+        self._submission = None
         self._clear_last_image_pkt()
         try:
             self._finish_motion(cancelled=cancelled)
@@ -270,6 +370,70 @@ class AnimationController:
         assert self.num_anim_bytes_played is not None
         self._bytes_base = self.num_anim_bytes_played - self.bytes_sent
         return True
+
+    def _drain_seconds(self) -> float:
+        """ Longest time the robot takes to play the lead of frames that it has, with the allowed slowdown. """
+        return (self.LEAD_FRAMES + self.LEAD_SLACK) / robot.FRAME_RATE * self.PLAYBACK_SLOWDOWN \
+            + self.PLAYBACK_GRACE_SECONDS
+
+    def sound_pending(self) -> bool:
+        """
+        Whether sound queued with play_audio() or in an animation is still to be played by the robot.
+
+        Sound sent is played when the robot reports that it played its last frame or, without such a report, when the
+        lead of frames has had time to play. Cancelling clears the queued sound, not what was sent.
+        """
+        with self.queue.lock:
+            if any(pkt is not None for pkt in self.queue.audio_queue):
+                return True
+        last = self._last_sound_frame
+        if last is None:
+            return False
+        lead = self.lead()
+        if lead is not None and self.frames_sent - lead >= last:
+            return False
+        return time.monotonic() < self._last_sound_at + self._drain_seconds()
+
+    def _sleeps_after(self, sent: bool) -> int:
+        """ Timer periods to wait after a frame, with at most MAX_BURST frames sent back to back. """
+        sleeps = self.frame_sleeps() if sent else 1
+        if sleeps:
+            self._burst = 0
+            return sleeps
+        self._burst += 1
+        if self._burst < self.MAX_BURST:
+            return 0
+        # The lead stays short whatever is sent: the reports of the robot are wrong or late.
+        self._burst = 0
+        self._count("bursts capped")
+        return 1
+
+    def _count(self, name: str, n: int = 1) -> None:
+        self._stats[name] = self._stats.get(name, 0) + n
+
+    def _log_stats(self, now: float) -> None:
+        """ Log a summary of the stream every STATS_PERIOD at debug level. """
+        if now - self._stats_at < self.STATS_PERIOD:
+            return
+        played = self.num_audio_frames_played
+        if self._stats_at and logger_stream.isEnabledFor(logging.DEBUG):
+            elapsed = now - self._stats_at
+            sent = self._stats.get("frames sent", 0)
+            robot_played = played - self._stats_played if played is not None and self._stats_played is not None \
+                else None
+            with self.queue.lock:
+                queued = (sum(pkt is not None for pkt in self.queue.audio_queue), len(self.queue.image_queue),
+                          len(self.queue.pkt_queue))
+            logger_stream.debug(
+                "Stream over %.1f s: %d frames sent (%.1f/s), robot played %s, lead %s, %s bytes pending, "
+                "queued %d sound frames, %d images, %d frames, robot drop count %s, %s.",
+                elapsed, sent, sent / elapsed, robot_played, self.lead(), self.bytes_pending(), *queued,
+                self.robot_drop_count,
+                ", ".join(f"{n} {name}" for name, n in sorted(self._stats.items()) if name != "frames sent")
+                or "no hold")
+        self._stats = {}
+        self._stats_at = now
+        self._stats_played = played
 
     def frame_sleeps(self) -> int:
         """ Timer periods to wait after a frame: 0 to fill the lead, 2 to drain an excess. """
@@ -336,11 +500,18 @@ class AnimationController:
         self.cli.conn.send(pkt)
 
         timer = util.FPSTimer(robot.FRAME_RATE)
+        period = 1.0 / robot.FRAME_RATE
         try:
             while not self.stop_flag:
+                started = time.perf_counter()
                 sent = self._run_frame()
-                for _ in range(self.frame_sleeps() if sent else 1):
+                sleeps = self._sleeps_after(sent)
+                for _ in range(sleeps):
                     timer.sleep()
+                if time.perf_counter() - started > (sleeps + 1) * period:
+                    # The thread ran late: the timer does not catch up, the robot plays fewer frames.
+                    self._count("late ticks")
+                self._log_stats(time.monotonic())
         finally:
             self.cancel_wheel_animation()
 
@@ -356,17 +527,61 @@ class AnimationController:
                     if owner is not None:  # None: the caller supervises the movement.
                         reason = (self.cli._wheel_motion_error(origin_id) if owner.is_alive()
                                   else "The wheel animation caller exited.")
+                if not reason and time.monotonic() >= self._animation_deadline and self._end_frame is not None:
+                    # Every frame was sent: only the report of the robot is missing. What was queued after the
+                    # animation, such as sound queued with play_audio(), is not part of it and stays queued.
+                    self._finish_unconfirmed()
+                    return False
                 if reason or time.monotonic() >= self._animation_deadline:
-                    logger.warning("Cancelling animation: %s", reason or "Playback timed out.")
+                    logger.warning("Cancelling animation: %s%s", reason or "Playback timed out.",
+                                   self._overrun_details())
                     self._cancel_anim(notify_completion=True)
                     return False
             return self._send_next_frame()
+
+    def _overrun_details(self) -> str:
+        """ What the animation being streamed has done so far, for the cancellation warning. """
+        submission = self._submission
+        if submission is None:
+            return ""
+        with self.queue.lock:
+            sound = sum(pkt is not None for pkt in self.queue.audio_queue)
+            frames = len(self.queue.pkt_queue)
+        now = time.monotonic()
+        return (f" Animation {submission.anim_id}: {now - submission.at:.2f} s after its submission, budget "
+                f"{submission.budget:.2f} s, {self.frames_sent - submission.frames_before} of "
+                f"{submission.queued} frames sent, {submission.held} held for room, end "
+                + (f"sent {now - submission.end_sent_at:.2f} s ago" if submission.end_sent_at is not None
+                   else "not sent")
+                + f", lead {self.lead()}, {self.bytes_pending()} bytes pending, robot drop count "
+                f"{self.robot_drop_count}; clearing {sound} sound frames and {frames} frames.")
+
+    def _finish_unconfirmed(self) -> None:
+        """ End an animation whose frames were all sent but whose playback the robot did not confirm in time. """
+        submission = self._submission
+        logger.warning("Animation %s not confirmed as played %.2f s after its end was sent (lead %s, robot drop count "
+                       "%s): it is over, the queue is kept.",
+                       submission.anim_id if submission else None,
+                       time.monotonic() - submission.end_sent_at if submission and submission.end_sent_at else 0.0,
+                       self.lead(), self.robot_drop_count)
+        self._end_frame = None
+        wheels = self._wheel_animation is not None
+        try:
+            if wheels:
+                self._send_frame_packet(protocol_encoder.EndAnimation())
+        finally:
+            self._finish_animation(locally=True, cancelled=wheels)
 
     def _send_next_frame(self) -> bool:
         if not self.animations_enabled:
             # Keep queued frames until animations are enabled.
             return False
         if not self._has_room_for_next_frame():
+            if self._submission is not None and self._animation_deadline is not None:
+                # Holding a frame is the buffer regulation, not an overrun: it delays the end by one frame.
+                self._submission.held += 1
+                self._animation_deadline += 1.0 / robot.FRAME_RATE
+            self._count("frames held for room")
             return False
 
         audio_pkt, image_pkt, pkts = self.queue.get()
@@ -374,6 +589,8 @@ class AnimationController:
         audio_out: protocol_encoder.Packet
         if audio_pkt:
             audio_out = audio_pkt
+            self._last_sound_frame = self.frames_sent + 1
+            self._last_sound_at = time.monotonic()
             if not self.playing_audio:
                 self.playing_audio = True
         else:
@@ -401,12 +618,28 @@ class AnimationController:
                     self.streaming_animation = True
                     self._streamed_anim_id = pkt.anim_id
                     self._completed_locally = False
+                    if self._submission is not None:
+                        self._submission.anim_id = pkt.anim_id
                 elif isinstance(pkt, protocol_encoder.EndAnimation):
                     self.streaming_animation = False
                     self._end_frame = self.frames_sent + 1
+                    self._ended_stream()
 
         self.frames_sent += 1
+        self._count("frames sent")
         return True
+
+    def _ended_stream(self) -> None:
+        """ The last frame of the animation is sent: the robot has its lead of frames left to play. """
+        now = time.monotonic()
+        if self._animation_deadline is not None:
+            self._animation_deadline = max(self._animation_deadline, now + self._drain_seconds())
+        submission = self._submission
+        if submission is not None:
+            submission.end_sent_at = now
+            logger_stream.debug("Animation %s streamed: %d frames in %.2f s (%d held for room), lead %s, %s bytes "
+                                "pending.", submission.anim_id, self.frames_sent + 1 - submission.frames_before,
+                                now - submission.at, submission.held, self.lead(), self.bytes_pending())
 
     def play_audio(self, pkts: list[protocol_encoder.OutputAudio]) -> None:
         """ Queue audio frames for playing. """
@@ -458,7 +691,14 @@ class AnimationController:
             lead = self.LEAD_FRAMES + self.LEAD_SLACK
             nominal = (num_frames + lead) / robot.FRAME_RATE
             budget = nominal * self.PLAYBACK_SLOWDOWN + self.PLAYBACK_GRACE_SECONDS
-            self._animation_deadline = time.monotonic() + budget
+            now = time.monotonic()
+            self._animation_deadline = now + budget
+            # Frames sent before StartAnimation, which the submission queued after the cancellation of the last one.
+            with self.queue.lock:
+                queued = len(self.queue.pkt_queue)
+            self._submission = _Submission(now, num_frames, queued, budget, self.frames_sent)
+            logger_stream.debug("Animation submitted: %d frames queued, %d to play in %.2f s (lead %s, %s bytes "
+                                "pending).", queued, num_frames, budget, self.lead(), self.bytes_pending())
 
     def _finish_motion(self, *, cancelled: bool) -> None:
         self._animation_deadline = None
@@ -481,9 +721,19 @@ class AnimationController:
             self._cancel_anim(notify_completion=False)
 
     def _cancel_anim(self, *, notify_completion: bool) -> None:
+        if logger_stream.isEnabledFor(logging.DEBUG):
+            with self.queue.lock:
+                sound = sum(pkt is not None for pkt in self.queue.audio_queue)
+                frames = len(self.queue.pkt_queue)
+            if sound or frames or self.streaming_animation:
+                logger_stream.debug("Cancelling: clearing %d sound frames and %d frames, streaming %s.",
+                                    sound, frames, self.streaming_animation)
         self.queue.clear()
         self.streaming_animation = False
         self._end_frame = None
+        # The robot does not report the end of a cancelled animation with sound.
+        self.playing_animation = False
+        self._submission = None
         try:
             self._send_frame_packet(protocol_encoder.EndAnimation())
         finally:
