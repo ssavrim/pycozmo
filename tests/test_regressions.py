@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 
 import pycozmo
-from pycozmo import audio
+from pycozmo import audio, protocol_encoder
 
 
 def test_pcm_encoding_is_a_byte_for_all_16_bit_samples():
@@ -50,6 +50,19 @@ def test_custom_animation_directory_resets_cache():
     assert client.anim_names == {'new'}
     assert client._ppclips == {}
     assert client.animation_groups == {}
+
+
+def test_original_animation_tracks_can_be_filtered():
+    from pycozmo import anim, anim_encoder
+    clip = anim_encoder.AnimClip('test', [
+        anim_encoder.AnimHeadAngle(trigger_time_ms=10, angle_deg=5),
+        anim_encoder.AnimLiftHeight(trigger_time_ms=10, height_mm=10),
+    ])
+    filtered = anim.PreprocessedClip.from_anim_clip(clip, allowed_types=(anim_encoder.AnimHeadAngle,))
+    assert len(filtered.keyframes[10]) == 1
+    assert isinstance(filtered.keyframes[10][0], protocol_encoder.AnimHead)
+    both = anim.PreprocessedClip.from_anim_clip(clip)
+    assert len(both.keyframes[10]) == 2
 
 
 def _wem(format_tag, channels, rate, data, fmt_extra=b""):

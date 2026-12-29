@@ -8,6 +8,7 @@ import bisect
 import math
 import os
 import pathlib
+import random
 import time
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
@@ -19,6 +20,7 @@ import numpy as np
 from .logger import logger
 from . import anim_encoder
 from . import anim_renderer
+from . import anim_tracks
 from . import image_encoder
 from . import lights
 from . import procedural_face
@@ -92,11 +94,21 @@ class PreprocessedClip:
 
     @classmethod
     def from_anim_clip(cls, clip: anim_encoder.AnimClip,
-                       face_anim_dir: str | pathlib.Path | None = None) -> "PreprocessedClip":
+                       face_anim_dir: str | pathlib.Path | None = None, *, allowed_types: Any = None,
+                       rng: random.Random | None = None, interpolate_faces: bool = True,
+                       audio: Any = None) -> "PreprocessedClip":
         """
         Convert an animation clip to packets, grouped by time. Face animations, PNG sprite sequences, are loaded
         from face_anim_dir, and skipped without it.
+
+        Fork: allowed_types keeps only the keyframes of these types, rng draws the variability,
+        interpolate_faces=False keeps each procedural face until the next one, and audio is a
+        wwise_audio.AnimAudioRenderer that adds the sound. See anim_tracks.
         """
+        duration_ms = max((getattr(keyframe, "trigger_time_ms", 0) + getattr(keyframe, "duration_ms", 0)
+                           for keyframe in clip.keyframes), default=0)
+        audio_track = anim_tracks.audio_packets(clip, allowed_types, audio)
+        clip = anim_tracks.prepare_clip(clip, allowed_types, rng)
         keyframes: dict[int, list[protocol_encoder.Packet]] = defaultdict(list)
         pkt: protocol_encoder.Packet
         light_starts = sorted(kf.trigger_time_ms for kf in clip.keyframes
@@ -175,13 +187,16 @@ class PreprocessedClip:
                 # TODO
                 pass
             elif isinstance(keyframe, anim_encoder.AnimEvent):
-                # TODO
-                pass
+                # An unknown event must not create an empty frame.
+                for pkt in anim_tracks.event_packet(keyframe, clip.name):
+                    keyframes[keyframe.trigger_time_ms].append(pkt)
             else:
                 raise RuntimeError("Unexpected keyframe type '{}'".format(type(keyframe)))
-        cls._add_faces(keyframes, faces)
-        duration_ms = max((getattr(keyframe, "trigger_time_ms", 0) + getattr(keyframe, "duration_ms", 0)
-                           for keyframe in clip.keyframes), default=0)
+        if interpolate_faces:
+            cls._add_faces(keyframes, faces)
+        else:
+            for face in faces:
+                keyframes[face.trigger_time_ms].append(cls._face_image_pkt(face.face_params()))
         # Sprites are added last, so that they take precedence over procedural faces.
         for sprite_anim in sprite_anims:
             sprites = anim_renderer.load_face_sprites(face_anim_dir, sprite_anim.anim_name)
@@ -191,6 +206,9 @@ class PreprocessedClip:
                 t = sprite_anim.trigger_time_ms + i * FRAME_MS
                 keyframes[t].append(cls._image_pkt(Image.fromarray(np.array(sprite)[::2])))
                 duration_ms = max(duration_ms, t + FRAME_MS)
+        for time_ms, pkt in audio_track.items():
+            keyframes[time_ms].append(pkt)
+        anim_tracks.remove_covered_faces(keyframes, sprite_anims, face_anim_dir)
         ppclip = cls(keyframes=keyframes, duration_ms=duration_ms)
         return ppclip
 
