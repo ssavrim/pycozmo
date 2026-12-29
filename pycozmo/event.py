@@ -46,6 +46,7 @@ __all__ = [
     "EvtRobotOrientationChange",
     "EvtObjectConnectedChange",
     "EvtObjectTapped",
+    "EvtRobotTapped",
     "EvtAudioCompleted",
     "EvtAnimationCompleted",
     "EvtAnimationEvent",
@@ -212,6 +213,10 @@ class EvtObjectTapped(Event):
     Passes client, object ID, robot timestamp, tap count, tap time, negative and positive tap readings.
     The numeric values are the original protocol fields, without unit conversions.
     """
+
+
+class EvtRobotTapped(Event):
+    """ Triggered when a tap on the still robot is detected from its IMU readings. """
 
 
 class EvtAudioCompleted(Event):

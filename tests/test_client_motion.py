@@ -152,6 +152,8 @@ class TestClientMotion:
                     self.cli.is_lift_in_pos, self.cli.is_cliff_detected) == expected
 
     def test_go_to_pose_handles_immediate_result(self) -> None:
+        # The fork needs a fresh robot state to move.
+        self.cli._on_robot_state(self.cli, protocol_encoder.RobotState(cliff_data_raw=(0, 0, 0, 0)))
         self.cli.conn = ImmediatePathConnection(self.cli)  # type: ignore[assignment]
         self.cli.go_to_pose(self.cli.pose)
         assert not self.cli.dispatch_handlers[protocol_encoder.PathFollowingEvent]
@@ -168,7 +170,13 @@ class TestClientMotion:
         assert not completion.is_set()
 
     def test_go_to_pose_removes_handler_when_execute_fails(self) -> None:
-        with mock.patch.object(self.conn, "send", side_effect=[None, None, OSError("Send failed")]), \
+        def send(pkt: protocol_encoder.Packet) -> None:
+            if isinstance(pkt, protocol_encoder.ExecutePath):
+                raise OSError("Send failed")
+
+        # The fork needs a fresh robot state to move.
+        self.cli._on_robot_state(self.cli, protocol_encoder.RobotState(cliff_data_raw=(0, 0, 0, 0)))
+        with mock.patch.object(self.conn, "send", side_effect=send), \
                 pytest.raises(OSError, match="Send failed"):
             self.cli.go_to_pose(self.cli.pose)
         assert not self.cli.dispatch_handlers[protocol_encoder.PathFollowingEvent]

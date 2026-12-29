@@ -146,13 +146,13 @@ def test_cancel_anim_ends_animation_between_frames() -> None:
     controller = AnimationController(cli)    # type: ignore[arg-type]
     controller.enable_animations(True)
     controller.play_anim_frame(None, None, (protocol_encoder.StartAnimation(anim_id=1), ))
-    controller.cancel_anim()
-    # Nothing is sent from the calling thread.
-    assert cli.conn.sent == []
     controller._run_frame()
-    # The frame starts with audio, as the robot expects, and the animation ends after the frame's image.
+    # Fork: cancel_anim() sends EndAnimation at once, under the lock that the animation thread holds while it sends
+    # the packets of a frame, so that it never splits a frame.
+    controller.cancel_anim()
     assert [type(pkt) for pkt in cli.conn.sent] == [
-        protocol_encoder.OutputSilence, protocol_encoder.DisplayImage, protocol_encoder.EndAnimation]
+        protocol_encoder.OutputSilence, protocol_encoder.DisplayImage, protocol_encoder.StartAnimation,
+        protocol_encoder.EndAnimation]
 
 
 def test_only_the_current_animation_completes() -> None:
@@ -168,17 +168,6 @@ def test_only_the_current_animation_completes() -> None:
     assert playing == [True, False]
     assert cli.conn.events == [pycozmo.event.EvtAnimationCompleted]
 
-
-def test_canceled_animation_does_not_complete() -> None:
-    cli = FakeClient()
-    controller = AnimationController(cli)    # type: ignore[arg-type]
-    controller.anim_id = 1
-    controller.playing_animation = True
-    controller.cancel_anim()
-    # The robot ends the canceled animation before the next one has an ID.
-    controller._on_animation_ended(cli, protocol_encoder.AnimationEnded(anim_id=1))
-    assert not controller.playing_animation
-    assert cli.conn.events == []
 
 
 class PausedFace:

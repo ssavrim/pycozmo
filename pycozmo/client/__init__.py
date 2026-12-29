@@ -13,6 +13,8 @@ from typing import Any
 
 from ..client_upstream import Client as UpstreamClient
 from .animations import AnimationsMixin
+from .motion import MotionMixin
+from .robot_state import RobotStateMixin
 from .sound import SoundMixin
 
 
@@ -22,6 +24,8 @@ __all__ = [
 
 
 class Client(
+        MotionMixin,
+        RobotStateMixin,
         AnimationsMixin,
         SoundMixin,
         UpstreamClient):
