@@ -8,7 +8,11 @@ conflicts. This package composes the ``Client`` class from it and the fork's mix
 
 """
 
+import inspect
+from typing import Any
+
 from ..client_upstream import Client as UpstreamClient
+from .connection import ConnectionMixin
 
 
 __all__ = [
@@ -17,5 +21,12 @@ __all__ = [
 
 
 class Client(
+        ConnectionMixin,
         UpstreamClient):
     """ Cozmo protocol client and high-level API class. """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+
+    # The mixins pass the arguments on to upstream's Client: show its signature.
+    __init__.__signature__ = inspect.signature(UpstreamClient.__init__)  # type: ignore[attr-defined]
