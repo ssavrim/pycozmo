@@ -13,7 +13,7 @@ from .. import client
 from .. import robot
 from ..logger import logger
 
-from .base import Behavior
+from .base import WHEEL_FREE_TYPES, Behavior
 
 
 __all__ = [
@@ -76,7 +76,8 @@ class BehaviorReactToRobotOrientation(Behavior):
                 return
             self.anim_done.clear()
             self.playing = anim_trigger
-            self.cli.play_anim_group(anim_trigger)
+            # Fork: behaviors play no wheel keyframes (FORK.md).
+            self.cli.play_anim_group(anim_trigger, allowed_types=WHEEL_FREE_TYPES)
         self.anim_done.wait(self.ANIM_TIMEOUT)
         self.playing = None
 

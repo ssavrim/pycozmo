@@ -48,7 +48,9 @@ class TestPounceOnMotion:
     def test_pounce_miss(self) -> None:
         self.run_with_motion(motion_at(160, 200))
         assert self.cli.anims == ["PounceInitial", "PouncePounce", "PounceFail", "PounceGetOut"]
+        # Backs up at 50 mm/s, then stops.
         assert self.cli.drives == [-50.0]
+        assert self.cli.stops >= 1
 
     def test_pounce_catch(self) -> None:
         # The lift stays up, on a finger.
