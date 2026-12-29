@@ -7,11 +7,13 @@ Modules that the fork adds to PyCozmo, imported with the package so that ``pycoz
 
 """
 
+from . import cube_lights
 from . import resources
 from . import sensors
 
 
 __all__ = [
+    "cube_lights",
     "resources",
     "sensors",
 ]

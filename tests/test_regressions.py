@@ -60,6 +60,24 @@ def test_sound_lead_fits_the_buffer_of_the_robot():
     assert anim_controller.AnimationController.LEAD_FRAMES <= 7
 
 
+def test_camera_settles_after_it_starts_in_a_color_mode():
+    from unittest.mock import patch
+    import pycozmo
+    from pycozmo import camera
+    client = pycozmo.Client()
+    with patch.object(client.conn, "send"), patch("pycozmo.client.objects.time.monotonic") as clock:
+        clock.return_value = 10.0
+        assert client.camera_settle_remaining() is None
+        client.enable_camera(True)
+        assert client.camera_settle_remaining() == camera.SETTLE_TIME
+        assert client.camera_settle_remaining(color=True) is None
+        clock.return_value = 11.5
+        client.enable_camera(True)
+        assert client.camera_settle_remaining() == camera.SETTLE_TIME - 1.5
+        client.enable_camera(False)
+        assert client.camera_settle_remaining() is None
+
+
 def test_wait_for_robot_supports_early_and_late_ready():
     client = pycozmo.Client()
     client._robot_ready.set()
@@ -83,6 +101,24 @@ def test_custom_animation_directory_resets_cache():
     assert client.anim_names == {'new'}
     assert client._ppclips == {}
     assert client.animation_groups == {}
+def test_late_cube_disconnect_does_not_remove_reused_slot():
+    client = pycozmo.Client()
+    typ = protocol_encoder.ObjectType.Block_LIGHTCUBE1
+    client._on_object_connection_state(None, protocol_encoder.ObjectConnectionState(
+        object_id=1, factory_id=1, object_type=typ, connected=True))
+    client._on_object_connection_state(None, protocol_encoder.ObjectConnectionState(
+        object_id=1, factory_id=2, object_type=typ, connected=True))
+    client._on_object_connection_state(None, protocol_encoder.ObjectConnectionState(
+        object_id=1, factory_id=1, object_type=typ, connected=False))
+    assert client.connected_objects[1]['factory_id'] == 2
+    client._on_object_connection_state(None, protocol_encoder.ObjectConnectionState(
+        object_id=1, factory_id=2, object_type=typ, connected=False))
+    assert client.connected_objects == {}
+    client._on_object_connection_state(None, protocol_encoder.ObjectConnectionState(
+        object_id=1, factory_id=3, object_type=typ, connected=True))
+    client._on_object_connection_state(None, protocol_encoder.ObjectConnectionState(
+        object_id=1, factory_id=0, object_type=typ, connected=False))
+    assert client.connected_objects == {}
 
 
 def test_original_animation_tracks_can_be_filtered():
@@ -96,6 +132,19 @@ def test_original_animation_tracks_can_be_filtered():
     assert isinstance(filtered.keyframes[10][0], protocol_encoder.AnimHead)
     both = anim.PreprocessedClip.from_anim_clip(clip)
     assert len(both.keyframes[10]) == 2
+
+
+def test_object_connection_request():
+    client = pycozmo.Client()
+    with patch.object(client.conn, 'send') as send:
+        client.set_object_connection(42)
+        packet = send.call_args.args[0]
+        assert (packet.factory_id, packet.object_id) == (42, 1)
+        client.set_object_connection(0, slot=3)
+        packet = send.call_args.args[0]
+        assert packet.to_bytes() == b"\x00\x00\x00\x00\x03"
+    with pytest.raises(ValueError):
+        client.set_object_connection(42, slot=4)
 
 
 def _wem(format_tag, channels, rate, data, fmt_extra=b""):
