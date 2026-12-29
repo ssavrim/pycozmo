@@ -5,7 +5,7 @@ Render Cozmo animations to video (MP4) or GIF without a robot.
 Shows the OLED display as Cozmo would, labelled with the clip name, plus a small panel with head angle,
 lift height, backpack lights, body motion and sound triggers.
 
-Requires the Cozmo resources (pycozmo_resources download) and ffmpeg, either on the PATH or via
+Requires the Cozmo resources (pycozmo_resources prepare) and ffmpeg, either on the PATH or via
 "pip install imageio-ffmpeg".
 
 Examples:

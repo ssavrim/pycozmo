@@ -6,3 +6,10 @@ Modules that the fork adds to PyCozmo, imported with the package so that ``pycoz
 ``pycozmo/__init__.py`` stays upstream's, with one line at its end that imports this module.
 
 """
+
+from . import resources
+
+
+__all__ = [
+    "resources",
+]

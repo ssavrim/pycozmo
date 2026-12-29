@@ -860,8 +860,13 @@ def get_cozmo_asset_dir() -> pathlib.Path:
 
 
 def get_wwise_codebooks_path() -> pathlib.Path:
-    """ Get the path of the WWise Vorbis codebook library. """
-    path = get_cozmo_asset_dir() / "wwise" / "packed_codebooks_aoTuV_603.bin"
+    """
+    Get the path of the WWise Vorbis codebook library.
+
+    It is kept next to the asset directory, not in it, so that preparing, verifying or removing the resources
+    leaves it alone.
+    """
+    path = get_pycozmo_dir() / "wwise" / "packed_codebooks_aoTuV_603.bin"
     return path
 
 
@@ -870,7 +875,8 @@ def check_assets() -> None:
     asset_dir = get_cozmo_asset_dir()
     if not os.path.exists(asset_dir / "resources.txt"):
         raise exception.ResourcesNotFound(
-            f"Resources not found in {asset_dir} . Try running 'pycozmo_resources download'.")
+            f"Resources not found in {asset_dir} . Prepare them from the Cozmo application with "
+            f"'pycozmo_resources prepare <file>'.")
 
 
 def get_cozmo_anim_dir() -> pathlib.Path:
