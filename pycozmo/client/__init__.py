@@ -12,6 +12,7 @@ import inspect
 from typing import Any
 
 from ..client_upstream import Client as UpstreamClient
+from .animations import AnimationsMixin
 from .connection import ConnectionMixin
 from .sound import SoundMixin
 
@@ -22,6 +23,7 @@ __all__ = [
 
 
 class Client(
+        AnimationsMixin,
         SoundMixin,
         ConnectionMixin,
         UpstreamClient):

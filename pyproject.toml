@@ -105,9 +105,10 @@ warn_unreachable = false
 
 [[tool.mypy.overrides]]
 # Fork: upstream's client (pycozmo/client_upstream.py) passes itself where the modules expect the Client that the fork
-# composes from it in pycozmo/client/. At run time, it is always the composed Client.
+# composes from it in pycozmo/client/. At run time, it is always the composed Client. Its play_anim_group(), which the
+# fork replaces, expects a member from AnimationGroup.choose_member(), which may return None in the fork.
 module = ["pycozmo.client_upstream"]
-disable_error_code = ["arg-type"]
+disable_error_code = ["arg-type", "union-attr"]
 
 [[tool.mypy.overrides]]
 # Tests and robot tools of the fork, written before upstream enabled strict checks. Do not add modules here: annotate

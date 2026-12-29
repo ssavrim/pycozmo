@@ -28,8 +28,13 @@ class TestAnimationWire:
             anim_encoder.AnimHeadAngle(duration_ms=1000, angle_deg=-20, variability_deg=4),
             anim_encoder.AnimLiftHeight(duration_ms=1500, height_mm=60, variability_mm=7),
         ])
-        pkts = PreprocessedClip.from_anim_clip(clip).keyframes[0]
-        assert [pkt.to_bytes() for pkt in pkts] == [b"\xe8\x03\xec", b"\xdc\x05\x3c"]
+        head, lift = PreprocessedClip.from_anim_clip(clip).keyframes[0]
+        # PyCozmo draws the variability on the host, like the original application: only the angle and the height
+        # vary.
+        assert isinstance(head, protocol_encoder.AnimHead) and isinstance(lift, protocol_encoder.AnimLift)
+        assert [head.to_bytes()[:2], lift.to_bytes()[:2]] == [b"\xe8\x03", b"\xdc\x05"]
+        assert abs(head.angle_deg + 20) <= 4
+        assert abs(lift.height_mm - 60) <= 7
 
     def test_turn_to_recorded_heading_sends_parameters(self) -> None:
         keyframe = anim_encoder.AnimTurnToRecordedHeading(
@@ -147,7 +152,8 @@ class TestPlayAnimTracks:
         return {type(pkt).__name__ for _, _, pkts in frames for pkt in pkts or ()}
 
     def test_all_tracks(self) -> None:
-        assert self.sent_types() == {"StartAnimation", "AnimHead", "AnimLift", "AnimBody", "DriveWheels",
+        # The fork stops the body motion of a keyframe with AnimBody, not DriveWheels.
+        assert self.sent_types() == {"StartAnimation", "AnimHead", "AnimLift", "AnimBody",
                                      "RecordHeading", "TurnToRecordedHeading", "EndAnimation"}
 
     def test_ignore_body_track(self) -> None:
@@ -155,4 +161,4 @@ class TestPlayAnimTracks:
 
     def test_ignore_head_and_lift_tracks(self) -> None:
         assert self.sent_types(ignore_head_track=True, ignore_lift_track=True) == {
-            "StartAnimation", "AnimBody", "DriveWheels", "RecordHeading", "TurnToRecordedHeading", "EndAnimation"}
+            "StartAnimation", "AnimBody", "RecordHeading", "TurnToRecordedHeading", "EndAnimation"}
