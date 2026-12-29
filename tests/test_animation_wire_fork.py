@@ -72,3 +72,14 @@ def test_play_anim_combines_keyframe_types_and_ignored_tracks() -> None:
     frames = cli.anim_controller.frames  # type: ignore[attr-defined]
     assert {type(pkt).__name__ for _, _, pkts in frames for pkt in pkts or ()} == {
         "StartAnimation", "RecordHeading", "EndAnimation"}
+
+
+def test_long_sound_is_cut_at_the_playback_limit() -> None:
+    clip = anim_encoder.AnimClip("audio", [
+        anim_encoder.AnimHeadAngle(trigger_time_ms=0, duration_ms=33, angle_deg=10),
+    ])
+    cli = pycozmo.Client()
+    cli.anim_controller = FakeAnimationController()  # type: ignore[assignment]
+    cli.play_anim_ppclip(PreprocessedClip.from_anim_clip(clip),
+                         audio.encode_pcm(np.ones(1000 * audio.SAMPLES_PER_FRAME, dtype=np.int16)))
+    assert len(cli.anim_controller.frames) == 30 * 30  # type: ignore[attr-defined]
