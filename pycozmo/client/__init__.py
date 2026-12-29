@@ -15,16 +15,19 @@ from ..client_upstream import Client as UpstreamClient
 from .animations import AnimationsMixin
 from .connection import ConnectionMixin
 from .motion import MotionMixin
+from .objects import CUBE_GAMMA, ObjectsMixin
 from .robot_state import RobotStateMixin
 from .sound import SoundMixin
 
 
 __all__ = [
     "Client",
+    "CUBE_GAMMA",
 ]
 
 
 class Client(
+        ObjectsMixin,
         MotionMixin,
         RobotStateMixin,
         AnimationsMixin,

@@ -4,13 +4,14 @@ from pycozmo import protocol_encoder
 
 def test_robot_rgb_roundtrip() -> None:
     for packed in range(0x8000):
-        assert lights.Color.from_int16(packed).to_int16() == packed
+        # Fork: an opaque color also sets bit 15, as the original application does.
+        assert lights.Color.from_int16(packed).to_int16() == packed | lights.LED_ENC_IR
 
 
 def test_robot_color_rounds_channels_to_nearest_level() -> None:
     # 8, 128 and 254 map to levels 1, 16 and 31, respectively.
     packed = (1 << 10) | (16 << 5) | 31
-    assert lights.Color(rgb=(8, 128, 254)).to_int16() == packed
+    assert lights.Color(rgb=(8, 128, 254)).to_int16() == packed | lights.LED_ENC_IR
     assert lights.Color.from_int16(packed).int_color == 0x0884ffff
 
 
@@ -23,7 +24,7 @@ def test_robot_color_channels() -> None:
 
 
 def test_reuse_light_pattern_colors() -> None:
-    state = protocol_encoder.LightState(on_color=0x0421, off_color=0x0001, on_frames=5, off_frames=8)
+    state = protocol_encoder.LightState(on_color=0x8421, off_color=0x8001, on_frames=5, off_frames=8)
     on_color = lights.Color.from_int16(state.on_color)
     off_color = lights.Color.from_int16(state.off_color)
     reused = protocol_encoder.LightState(

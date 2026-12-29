@@ -13,7 +13,9 @@ def test_backpack_lights_keyframe_is_lit() -> None:
     on = [pkt for pkt in ppclip.keyframes[100] if isinstance(pkt, protocol_encoder.AnimBackpackLights)]
     off = [pkt for pkt in ppclip.keyframes[300] if isinstance(pkt, protocol_encoder.AnimBackpackLights)]
     assert on[0].colors[2] == lights.red.to_int16()
-    assert on[0].colors[0] == lights.off.to_int16()
+    # Fork: Color.to_int16() encodes like the original application, and the colors of a clip are opaque: bit 15 is
+    # set even for black.
+    assert on[0].colors[0] == lights.Color(rgb=(0, 0, 0)).to_int16()
     assert list(off[0].colors) == [lights.off.to_int16()] * 5
 
 
