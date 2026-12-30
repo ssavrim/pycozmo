@@ -9,6 +9,7 @@ import time
 import argparse
 
 import pycozmo
+from pycozmo.fork_brain import brain as fork_brain
 
 
 def parse_args() -> argparse.Namespace:
@@ -28,7 +29,8 @@ def main() -> None:
                 log_level="DEBUG" if args.verbose else "INFO",
                 protocol_log_level="INFO",
                 robot_log_level="INFO") as cli:
-            brain = pycozmo.brain.Brain(cli)
+            # Fork: this Brain does not drive.
+            brain = fork_brain.Brain(cli)
             brain.start()
             while True:
                 try:
