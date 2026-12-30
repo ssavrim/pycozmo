@@ -12,6 +12,7 @@ import inspect
 from typing import Any
 
 from ..client_upstream import Client as UpstreamClient
+from .sound import SoundMixin
 
 
 __all__ = [
@@ -20,6 +21,7 @@ __all__ = [
 
 
 class Client(
+        SoundMixin,
         UpstreamClient):
     """ Cozmo protocol client and high-level API class. """
 

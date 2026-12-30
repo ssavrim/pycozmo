@@ -5,8 +5,11 @@ Cozmo audio encoding. See docs/audio.md for the sample format and rate.
 """
 
 import struct
+import subprocess
+import tempfile
 import wave
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -19,7 +22,10 @@ __all__ = [
     "SAMPLE_RATE",
 
     "load_wav",
+    "decode_wem",
+    "load_wem",
     "encode_pcm",
+    "synthesize_speech",
     "encode_sample",
 ]
 
@@ -139,3 +145,84 @@ def encode_sample(sample: int) -> int:
     mantissa = (magnitude >> max(0, exponent - 1)) & 0x0f
     sign = 0x80 if sample < 0 and magnitude else 0
     return sign | (exponent << 4) | mantissa
+
+
+def decode_wem(data: bytes) -> tuple[np.ndarray, int]:
+    """
+    Decode a WWise WEM file (IMA ADPCM or Vorbis) to mono float32 samples, in the 16-bit range, and its sample rate.
+
+    WWise Vorbis needs the codebooks that ``pycozmo_resources download`` fetches; ``AudioKineticIOError`` names that
+    command when they are missing. Data that cannot be decoded raises ``ValueError``.
+    """
+    from .audiokinetic import exception, wem
+    try:
+        w = wem.load(data)
+        samples = w.decode()
+    except (exception.AudioKineticFormatError, struct.error) as e:
+        raise ValueError("WEM decoding failed: {}".format(e)) from e
+    mixed: np.ndarray = samples.astype(np.float32).mean(axis=1, dtype=np.float32)
+    return mixed, w.sample_rate
+
+
+def load_wem(filename: str, max_seconds: float = 60.0) -> list[protocol_encoder.OutputAudio]:
+    """
+    Load a WWise WEM file into a list of OutputAudio packets, mixing channels and resampling as needed.
+
+    ``max_seconds`` bounds the length of the audio. See ``decode_wem()`` for the codebooks and errors.
+    """
+    if max_seconds <= 0:
+        raise ValueError("max_seconds must be positive")
+    with open(filename, "rb") as f:
+        samples, rate = decode_wem(f.read())
+    if len(samples) > rate * max_seconds:
+        raise ValueError("Unsupported decoded audio duration")
+    pcm = np.clip(np.rint(_resample(samples, rate)), -32768, 32767).astype("<i2")
+    return [protocol_encoder.OutputAudio(samples=bytes_to_cozmo(pcm[i:i + SAMPLES_PER_FRAME].tobytes(), 1, 1))
+            for i in range(0, len(pcm), SAMPLES_PER_FRAME)]
+
+
+def _load_resampled_wav(filename: Path, max_seconds: float) -> list[protocol_encoder.OutputAudio]:
+    """Convert a bounded 16-bit mono/stereo WAV to 22,050 Hz audio packets."""
+    with wave.open(str(filename), "rb") as source:
+        width, channels, rate, count = (source.getsampwidth(), source.getnchannels(),
+                                        source.getframerate(), source.getnframes())
+        if width != 2 or channels not in (1, 2) or rate <= 0 or count > rate * max_seconds:
+            raise ValueError("Unsupported decoded audio format or duration")
+        raw = source.readframes(count)
+    if len(raw) != count * channels * width:
+        raise ValueError("Incomplete decoded audio")
+    samples = np.frombuffer(raw, dtype="<i2").reshape(-1, channels).astype(np.float32).mean(axis=1)
+    if rate != 22050 and len(samples):
+        positions = np.arange(round(len(samples) * 22050 / rate)) * rate / 22050
+        samples = np.interp(positions, np.arange(len(samples)), samples).astype(np.float32)
+    pcm = np.clip(samples, -32768, 32767).astype("<i2").tobytes()
+    return [protocol_encoder.OutputAudio(samples=bytes_to_cozmo(pcm[i:i + 1488], 1, 1))
+            for i in range(0, len(pcm), 1488)]
+
+
+def synthesize_speech(text: str, *, voice: str = "en", words_per_minute: int = 175,
+                      executable: str = "espeak-ng") -> list[protocol_encoder.OutputAudio]:
+    """Synthesize speech with a separately installed eSpeak NG executable.
+
+    The generated audio is converted to Cozmo packets. No voice data or eSpeak
+    binaries are included. The generated clip is limited to 60 seconds.
+    """
+    if not isinstance(text, str) or not text.strip() or len(text) > 2000:  # type: ignore[redundant-expr]
+        raise ValueError("Text must contain 1 to 2000 characters")
+    if (not isinstance(voice, str) or not voice  # type: ignore[redundant-expr]
+            or len(voice) > 64 or voice.startswith('-')):
+        raise ValueError("Invalid voice")
+    if (isinstance(words_per_minute, bool) or not isinstance(words_per_minute, int)  # type: ignore[redundant-expr]
+            or not 80 <= words_per_minute <= 450):
+        raise ValueError("Speech rate must be an integer from 80 to 450 words per minute")
+    with tempfile.TemporaryDirectory(prefix="pycozmo-speech-") as tmp:
+        wav_path = Path(tmp) / "speech.wav"
+        try:
+            subprocess.run([executable, "-v", voice, "-s", str(words_per_minute),
+                            "-w", str(wav_path), "--stdin"], input=text.encode("utf-8"),
+                           check=True, timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        except FileNotFoundError as exc:
+            raise ValueError("eSpeak NG executable not found") from exc
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise ValueError("Speech synthesis failed") from exc
+        return _load_resampled_wav(wav_path, max_seconds=60.0)
